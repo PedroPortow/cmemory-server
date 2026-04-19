@@ -2,34 +2,21 @@ package main
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"log"
 	"net/http"
 	"os/signal"
 	"syscall"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
+	"tcc-server/internal/api"
 )
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	router := chi.NewRouter()
-
-	router.Use(middleware.RequestID)
-	router.Use(middleware.Logger)
-	router.Use(middleware.Recoverer)
-
-	router.Get("/health", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, "okokok")
-	})
-
-	router.Get("/ws", func(w http.ResponseWriter, r *http.Request) {
-		// algo
-	})
+	router := api.NewRouter()
 
 	server := &http.Server{
 		Addr:              ":8080",
@@ -38,14 +25,20 @@ func main() {
 	}
 
 	go func() {
-		log.Print("servidoresss")
-		if err := server.ListenAndServe(); err != nil {
-			log.Fatal(err)
+		log.Printf("http server listening on %s", server.Addr)
+		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("http server stopped with error: %v", err)
+			stop()
 		}
 	}()
 
 	<-ctx.Done()
-	fmt.Println("encerrando")
+	log.Print("shutting down http server")
 
-	server.Shutdown(context.Background())
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		log.Printf("shutdown http server: %v", err)
+	}
 }
