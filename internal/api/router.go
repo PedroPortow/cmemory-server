@@ -7,7 +7,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 
-	"tcc-server/internal/api/handlers/websocket"
+	"tcc-server/internal/api/handlers"
 )
 
 func NewRouter() http.Handler {
@@ -21,8 +21,8 @@ func NewRouter() http.Handler {
 		fmt.Fprint(w, "ok")
 	})
 
-	ws := &websocket.Handler{}
-	router.Get("/ws", ws.ServeWS)
+	ws := &handlers.WebsocketHander{}
+	router.Get("/ws", ws.Serve)
 
 	return router
 }

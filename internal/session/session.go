@@ -1,4 +1,4 @@
-package websocket
+package session
 
 import (
 	"context"
@@ -16,13 +16,13 @@ type Session struct {
 	// ....
 }
 
-const BUFF_SIZE = 16
+const bufferSize = 16
 
-func newSession(conn *websocket.Conn) *Session {
+func New(conn *websocket.Conn) *Session {
 	return &Session{
 		conn:  conn,
-		inCh:  make(chan InMessage, BUFF_SIZE),
-		outCh: make(chan OutMessage, BUFF_SIZE),
+		inCh:  make(chan InMessage, bufferSize),
+		outCh: make(chan OutMessage, bufferSize),
 	}
 }
 
@@ -38,7 +38,6 @@ func (s *Session) Run(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case msg := <-s.inCh:
-			debugLog("run: received type=%q payload=%s | inCh=%d outCh=%d", msg.Type, msg.Payload, len(s.inCh), len(s.outCh))
 			s.handle(ctx, msg)
 		}
 	}
@@ -66,7 +65,6 @@ func (s *Session) readPump(ctx context.Context) {
 			continue
 		}
 
-		debugLog("readPump: queuing type=%q | inCh=%d", msg.Type, len(s.inCh))
 		select {
 		case s.inCh <- msg:
 		case <-ctx.Done():
@@ -87,7 +85,6 @@ func (s *Session) writePump(ctx context.Context) {
 				continue
 			}
 
-			debugLog("writePump: sending type=%q | outCh=%d", msg.Type, len(s.outCh))
 			if err := s.conn.Write(ctx, websocket.MessageText, data); err != nil {
 				log.Printf("write err ->> %v", err)
 				return

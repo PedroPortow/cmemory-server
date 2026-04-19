@@ -1,4 +1,4 @@
-package websocket
+package session
 
 import "encoding/json"
 
