@@ -21,7 +21,7 @@ func NewRouter() http.Handler {
 		fmt.Fprint(w, "ok")
 	})
 
-	ws := &handlers.WebsocketHander{}
+	ws := &handlers.WebsocketHandler{}
 	router.Get("/ws", ws.Serve)
 
 	return router

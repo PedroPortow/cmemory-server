@@ -9,9 +9,9 @@ import (
 	"tcc-server/internal/session"
 )
 
-type WebsocketHander struct{}
+type WebsocketHandler struct{}
 
-func (h *WebsocketHander) Serve(w http.ResponseWriter, r *http.Request) {
+func (h *WebsocketHandler) Serve(w http.ResponseWriter, r *http.Request) {
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{
 		OriginPatterns: []string{"*"}, // todo: check docs for more options and
 	})
