@@ -10,13 +10,20 @@ import (
 	"time"
 
 	"tcc-server/internal/api"
+	"tcc-server/internal/sandbox"
 )
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	router := api.NewRouter()
+	sandboxManager, err := sandbox.NewManager(sandbox.ConfigFromEnv())
+	if err != nil {
+		log.Fatalf("create sandbox manager: %v", err)
+	}
+	defer sandboxManager.Close()
+
+	router := api.NewRouter(sandboxManager)
 
 	server := &http.Server{
 		Addr:              ":8080",
