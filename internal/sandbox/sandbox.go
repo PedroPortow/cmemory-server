@@ -14,7 +14,7 @@ import (
 	"github.com/docker/docker/client"
 )
 
-var containerNameCleaner = regexp.MustCompile(`[^a-zA-Z0-9_.-]+`)
+var invalidContainerNameChars = regexp.MustCompile(`[^a-zA-Z0-9_.-]+`)
 
 // Manager é o owner do client do docker
 type Manager struct {
@@ -44,13 +44,13 @@ func NewManager(cfg Config) (*Manager, error) {
 
 	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
 	if err != nil {
-		return nil, fmt.Errorf("error create docker client -> %w", err)
+		return nil, fmt.Errorf("create docker client: %w", err)
 	}
 
 	return &Manager{client: cli, config: cfg}, nil
 }
 
-// Closes the Docker client. DOESNT STOP RUNNING CONTAINERS FOR NOW
+// TODO: stop and remove any sandboxes still running before closing the client.
 func (m *Manager) Close() error {
 	return m.client.Close()
 }
@@ -60,10 +60,8 @@ func (m *Manager) Start(ctx context.Context, sessionID string) (*Sandbox, error)
 	startCtx, cancel := context.WithTimeout(ctx, m.config.StartTimeout) // tempo q deve levar o start
 	defer cancel()
 
-	labels := maps.Clone(m.config.Labels)
-	if labels == nil {
-		labels = make(map[string]string, 1)
-	}
+	labels := make(map[string]string, len(m.config.Labels)+1)
+	maps.Copy(labels, m.config.Labels)
 	labels["session_id"] = sessionID
 
 	pidsLimit := m.config.PidsLimit
@@ -92,7 +90,12 @@ func (m *Manager) Start(ctx context.Context, sessionID string) (*Sandbox, error)
 
 	resp, err := m.client.ContainerCreate(startCtx, containerConfig, hostConfig, nil, nil, m.containerName(sessionID))
 	if err != nil {
-		return nil, fmt.Errorf("create sandbox container ->> %w", err)
+		return nil, fmt.Errorf("create sandbox container: %w", err)
+	}
+
+	if err := m.client.ContainerStart(startCtx, resp.ID, container.StartOptions{}); err != nil {
+		_ = m.client.ContainerRemove(context.Background(), resp.ID, container.RemoveOptions{Force: true})
+		return nil, fmt.Errorf("start sandbox container: %w", err)
 	}
 
 	return &Sandbox{manager: m, container: resp.ID}, nil
@@ -103,13 +106,10 @@ func (s *Sandbox) Close(ctx context.Context) error {
 	// Docker's StopOptions.Timeout is seconds-as-*int; clamp to >=1 so a
 	// sub-second config doesn't round down to 0 (which means "no timeout,
 	// kill immediately").
-	stopTimeout := int(s.manager.config.StopTimeout / time.Second)
-	if stopTimeout < 1 {
-		stopTimeout = 1
-	}
+	stopTimeout := max(int(s.manager.config.StopTimeout/time.Second), 1)
 
 	if err := s.manager.client.ContainerStop(ctx, s.container, container.StopOptions{Timeout: &stopTimeout}); err != nil {
-		return fmt.Errorf("stop sandbox container -> %w", err)
+		return fmt.Errorf("stop sandbox container: %w", err)
 	}
 
 	if err := s.manager.client.ContainerRemove(ctx, s.container, container.RemoveOptions{Force: true}); err != nil {
@@ -119,14 +119,12 @@ func (s *Sandbox) Close(ctx context.Context) error {
 	return nil
 }
 
-// returns the container ID (long SHA form)
 func (s *Sandbox) ID() string {
 	return s.container
 }
 
-// containerName builds a human-readable container name
 func (m *Manager) containerName(sessionID string) string {
-	sanitized := containerNameCleaner.ReplaceAllString(sessionID, "-")
+	sanitized := invalidContainerNameChars.ReplaceAllString(sessionID, "-")
 	sanitized = strings.Trim(sanitized, "-_.")
 
 	return fmt.Sprintf("%s-%s", m.config.ContainerPrefix, sanitized)

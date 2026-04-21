@@ -11,7 +11,6 @@ import (
 	"tcc-server/internal/sandbox"
 )
 
-// Session owns the websocket connection and, once started, the running sandbox.
 type Session struct {
 	conn      *websocket.Conn
 	sessionID string

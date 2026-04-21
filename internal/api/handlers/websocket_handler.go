@@ -21,12 +21,12 @@ func (h *WebsocketHandler) Serve(w http.ResponseWriter, r *http.Request) {
 	})
 
 	if err != nil {
-		log.Printf("erro aqui nada ver em s%v", err)
+		log.Printf("websocket accept: %v", err)
 		return
 	}
 	defer conn.CloseNow()
 
-	log.Printf("client connectou -> %s", r.RemoteAddr)
+	log.Printf("client connected -> %s", r.RemoteAddr)
 	session.New(conn, middleware.GetReqID(r.Context())).Run(r.Context(), h.SandboxManager)
-	log.Printf("client desconectou <- %s", r.RemoteAddr)
+	log.Printf("client disconnected <- %s", r.RemoteAddr)
 }
