@@ -50,7 +50,7 @@ func NewManager(cfg Config) (*Manager, error) {
 	return &Manager{client: cli, config: cfg}, nil
 }
 
-// TODO: stop and remove any sandboxes still running before closing the client.
+// TODO: remove sandboxes still running before closing the client.
 func (m *Manager) Close() error {
 	return m.client.Close()
 }
@@ -101,11 +101,7 @@ func (m *Manager) Start(ctx context.Context, sessionID string) (*Sandbox, error)
 	return &Sandbox{manager: m, container: resp.ID}, nil
 }
 
-// Close stops and removes the container.
 func (s *Sandbox) Close(ctx context.Context) error {
-	// Docker's StopOptions.Timeout is seconds-as-*int; clamp to >=1 so a
-	// sub-second config doesn't round down to 0 (which means "no timeout,
-	// kill immediately").
 	stopTimeout := max(int(s.manager.config.StopTimeout/time.Second), 1)
 
 	if err := s.manager.client.ContainerStop(ctx, s.container, container.StopOptions{Timeout: &stopTimeout}); err != nil {
