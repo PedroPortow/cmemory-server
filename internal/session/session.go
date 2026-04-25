@@ -1,8 +1,9 @@
-}package session
+package session
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -106,8 +107,24 @@ func (s *Session) handleStart(ctx context.Context, msg InMessage) {
 
 	c := compiler.New(s.sandbox, compiler.DefaultWorkdir)
 	result, err := c.Compile(compileCtx, payload.Source)
-
 	if err != nil {
+		var compileErr *compiler.CompileError
+		if errors.As(err, &compileErr) {
+			s.send(OutMessage{
+				Type: EventCompileError,
+				Payload: CompileErrorPayload{
+					Stderr: compileErr.Stderr,
+				},
+			})
+			return
+		}
+
+		if errors.Is(compileCtx.Err(), context.DeadlineExceeded) {
+			s.sendError("timeout", "compile timed out")
+			return
+		}
+
+		log.Printf("compile failed for session %s: %v", s.sessionID, err)
 		s.sendError("compile", "compile failed")
 		return
 	}
@@ -118,7 +135,7 @@ func (s *Session) handleStart(ctx context.Context, msg InMessage) {
 			SourcePath: result.SourcePath,
 			BinaryPath: result.BinaryPath,
 			Stdout:     result.Stdout,
-			Stderr:     result.Stderr, // TODO: Adicionar um early return aqui e mandar pro channel de erro?
+			Stderr:     result.Stderr,
 		},
 	})
 }

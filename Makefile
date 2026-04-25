@@ -1,8 +1,8 @@
 run:
-	go run ./cmd/server
+	SANDBOX_IMAGE=tcc-sandbox:dev go run ./cmd/server
 
 run-debug:
-	go run -tags debug ./cmd/server
+	SANDBOX_IMAGE=tcc-sandbox:dev go run -tags debug ./cmd/server
 
 build:
 	go build -o bin/server ./cmd/server
