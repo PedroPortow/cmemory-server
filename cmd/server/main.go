@@ -17,6 +17,8 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	log.SetFlags(log.Ltime)
+
 	sandboxManager, err := sandbox.NewManager(sandbox.ConfigFromEnv())
 	if err != nil {
 		log.Fatalf("create sandbox manager: %v", err)
@@ -32,7 +34,7 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("http server listening on %s", server.Addr)
+		log.Printf("server listening on %s", server.Addr)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("http server stopped with error: %v", err)
 			stop()

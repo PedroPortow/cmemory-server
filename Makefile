@@ -10,4 +10,7 @@ build:
 tidy:
 	go mod tidy
 
-.PHONY: run run-debug build tidy
+sandbox-image:
+	docker build -t tcc-sandbox:dev .
+
+.PHONY: run run-debug build tidy sandbox-image

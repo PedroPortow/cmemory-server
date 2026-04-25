@@ -1,23 +1,27 @@
-package session
+}package session
 
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log"
 	"time"
 
 	"github.com/coder/websocket"
 
+	"tcc-server/internal/compiler"
 	"tcc-server/internal/sandbox"
 )
 
 type Session struct {
 	conn      *websocket.Conn
 	sessionID string
-	sandbox   *sandbox.Sandbox
-	inCh      chan InMessage
-	outCh     chan OutMessage
-	errCh     chan error
+
+	sandbox *sandbox.Sandbox
+
+	inCh  chan InMessage
+	outCh chan OutMessage
+	errCh chan error
 }
 
 const bufferSize = 16
@@ -35,7 +39,7 @@ func New(conn *websocket.Conn, sessionID string) *Session {
 func (s *Session) Run(ctx context.Context, sandboxManager *sandbox.Manager) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	defer s.cleanupSandbox()
+	defer s.cleanup()
 
 	sb, err := sandboxManager.Start(ctx, s.sessionID)
 	if err != nil {
@@ -47,6 +51,13 @@ func (s *Session) Run(ctx context.Context, sandboxManager *sandbox.Manager) {
 
 	go s.readPump(ctx)
 	go s.writePump(ctx)
+
+	s.send(OutMessage{
+		Type: EventReady,
+		Payload: ReadyPayload{
+			SessionID: s.sessionID,
+		},
+	})
 
 	for {
 		select {
@@ -64,10 +75,52 @@ func (s *Session) Run(ctx context.Context, sandboxManager *sandbox.Manager) {
 }
 
 func (s *Session) handle(ctx context.Context, msg InMessage) {
+	fmt.Println(msg)
 	switch msg.Type {
+	case MsgStart:
+		s.handleStart(ctx, msg)
+	case MsgStop:
+		s.reportError(nil) // cabo a brincdeira, recebvendo null lá  ta safe
 	default:
-		log.Printf("mensagem blububububu %q", msg.Type)
+		s.sendError("start", "unknown msg")
 	}
+}
+
+func (s *Session) handleStart(ctx context.Context, msg InMessage) {
+	payload, err := DecodePayload[StartPayload](msg)
+
+	fmt.Println(payload)
+
+	if err != nil {
+		s.sendError("start", "invalid payload ")
+		return
+	}
+
+	if payload.Source == "" {
+		s.sendError("start", "source is requiredd")
+		return
+	}
+
+	compileCtx, cancel := context.WithTimeout(ctx, 10*time.Second) // 10 segundin tá bom?
+	defer cancel()
+
+	c := compiler.New(s.sandbox, compiler.DefaultWorkdir)
+	result, err := c.Compile(compileCtx, payload.Source)
+
+	if err != nil {
+		s.sendError("compile", "compile failed")
+		return
+	}
+
+	s.send(OutMessage{
+		Type: EventCompiled,
+		Payload: CompiledPayload{
+			SourcePath: result.SourcePath,
+			BinaryPath: result.BinaryPath,
+			Stdout:     result.Stdout,
+			Stderr:     result.Stderr, // TODO: Adicionar um early return aqui e mandar pro channel de erro?
+		},
+	})
 }
 
 func (s *Session) readPump(ctx context.Context) {
@@ -81,7 +134,6 @@ func (s *Session) readPump(ctx context.Context) {
 
 		var msg InMessage
 		if err := json.Unmarshal(data, &msg); err != nil {
-			log.Printf("unmarshal err ->> %v", err)
 			continue
 		}
 
@@ -113,16 +165,12 @@ func (s *Session) writePump(ctx context.Context) {
 	}
 }
 
-func (s *Session) cleanupSandbox() {
-	if s.sandbox == nil {
-		return
-	}
-
+func (s *Session) cleanup() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	if err := s.sandbox.Close(ctx); err != nil {
-		log.Printf("sandbox cleanup failed for session %s: %v", s.sessionID, err)
+		log.Printf("sandbox CLEANUP FAILED -> %s: %v", s.sessionID, err)
 	}
 }
 
@@ -131,4 +179,22 @@ func (s *Session) reportError(err error) {
 	case s.errCh <- err:
 	default:
 	}
+}
+
+func (s *Session) send(msg OutMessage) {
+	select {
+	case s.outCh <- msg:
+	default:
+		s.reportError(fmt.Errorf("BUIFFER CHEIO!!!!!!!!"))
+	}
+}
+
+func (s *Session) sendError(code, message string) {
+	s.send(OutMessage{
+		Type: EventError,
+		Payload: ErrorPayload{
+			Code:    code,
+			Message: message,
+		},
+	})
 }
