@@ -45,6 +45,8 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 
 	}
+
+	return nil // TODO retonar erro do scan aqui?
 }
 
 // processa um comando recebido
