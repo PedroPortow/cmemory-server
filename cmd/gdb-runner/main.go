@@ -1,4 +1,4 @@
-package gdbrunner
+package main
 
 import (
 	"context"
