@@ -6,7 +6,7 @@ import (
 )
 
 const (
-	defaultImageName       = "alpine:3.20"
+	defaultSandboxImg      = "tcc-sandbox:dev"
 	defaultContainerPrefix = "gdb-sandbox"
 )
 
@@ -18,7 +18,7 @@ type Config struct {
 	User            string
 	MemoryBytes     int64
 	NanoCPUs        int64
-	PidsLimit       int64
+	PidsLimit       int64 // limite processos no containre
 	StartTimeout    time.Duration
 	StopTimeout     time.Duration
 	NetworkDisabled bool
@@ -27,10 +27,10 @@ type Config struct {
 
 func DefaultConfig() Config {
 	return Config{
-		ImageName:       defaultImageName,
+		ImageName:       defaultSandboxImg,
 		ContainerPrefix: defaultContainerPrefix,
 		IdleCommand:     []string{"sleep", "infinity"},
-		MemoryBytes:     1 << 30,
+		MemoryBytes:     1 << 30, // 1GB mais ou menos
 		NanoCPUs:        1_000_000_000,
 		PidsLimit:       128,
 		StartTimeout:    10 * time.Second,
