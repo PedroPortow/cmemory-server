@@ -1,6 +1,10 @@
 package session
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"tcc-server/internal/debugger"
+)
 
 type MessageType string
 
@@ -50,10 +54,11 @@ type CompileErrorPayload struct {
 }
 
 type DebugPausedPayload struct {
-	Reason   string `json:"reason,omitempty"`
-	File     string `json:"file,omitempty"`
-	Line     int    `json:"line,omitempty"`
-	Function string `json:"function,omitempty"`
+	Reason   string                    `json:"reason,omitempty"`
+	File     string                    `json:"file,omitempty"`
+	Line     int                       `json:"line,omitempty"`
+	Function string                    `json:"function,omitempty"`
+	Memory   *debugger.MemorySnapshot `json:"memory,omitempty"`
 }
 
 type ErrorPayload struct {

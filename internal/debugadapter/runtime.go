@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 
 	gdbmi "github.com/cyrus-and/gdb"
 
@@ -37,6 +38,8 @@ type Runtime struct {
 	gdb   *gdbmi.Gdb // instancia do debugger rodando
 	enc   *json.Encoder
 	encMu sync.Mutex
+
+	snapshotSeq atomic.Int64 // numero unico usando operacoes atomicas q legal em golang
 }
 
 func NewRuntime(in io.Reader, out io.Writer) *Runtime {
@@ -114,22 +117,31 @@ func (runtime *Runtime) onNotification(notification GDBNotification) {
 			fmt.Fprintf(os.Stderr, "emit running event: %v\n", err)
 		}
 	case "stopped":
-		event, err := pausedEventFromStopped(notification)
-		if err != nil {
-			_ = runtime.emit(debugger.Event{Type: debugger.EventError, Message: err.Error()})
-			return
-		}
+		// IMPORTANTT: precisa rodar em goroutine separada!!!!!
+		//
+		// O callback onNotification é invocado pelo recordReader da lib, que é a MESMA goroutine que entrega
+		// respostas do send
+		//
+		// Se algo aqui chamar CheckedSend (preciso pra buildar osnapshot de memoria), o reader fica bloqueado
+		// esperando uma resposta que so ele consegue entregar e boom deadlock
+		go func() {
+			event, err := runtime.buildPausedEvent(notification)
+			if err != nil {
+				_ = runtime.emit(debugger.Event{Type: debugger.EventError, Message: err.Error()})
+				return
+			}
 
-		if err := runtime.emit(event); err != nil {
-			fmt.Fprintf(os.Stderr, "emit paused event: %v\n", err)
-		}
+			if err := runtime.emit(event); err != nil {
+				fmt.Fprintf(os.Stderr, "emit paused event: %v\n", err)
+			}
+		}()
 
 	default:
 		fmt.Fprintf(os.Stderr, "ignored gdb notification class=%s\n", class)
 	}
 }
 
-func pausedEventFromStopped(notification GDBNotification) (debugger.Event, error) {
+func (runtime *Runtime) buildPausedEvent(notification GDBNotification) (debugger.Event, error) {
 	payload := notification.Payload()
 
 	reason, _ := payload["reason"].(string)
@@ -143,12 +155,21 @@ func pausedEventFromStopped(notification GDBNotification) (debugger.Event, error
 		return debugger.Event{}, err
 	}
 
+	memory, err := runtime.snapshot(file)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "snapshot failed: %v\n", err)
+		memory = nil
+
+		// TODO eu deveria retornar um erro aqui ou bola pra frente?
+	}
+
 	return debugger.Event{
 		Type:     debugger.EventPaused,
 		Reason:   reason,
 		File:     file,
 		Line:     line,
 		Function: function,
+		Memory:   memory,
 	}, nil
 }
 

@@ -237,6 +237,7 @@ func (session *Session) sendDebuggerEvent(event debugger.Event) {
 				File:     event.File,
 				Line:     event.Line,
 				Function: event.Function,
+				Memory:   event.Memory,
 			},
 		})
 	case debugger.EventError:

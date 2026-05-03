@@ -28,4 +28,6 @@ type Event struct {
 	Line     int    `json:"line,omitempty"`
 	Function string `json:"function,omitempty"`
 	Message  string `json:"message,omitempty"`
+
+	Memory *MemorySnapshot `json:"memory,omitempty"`
 }
