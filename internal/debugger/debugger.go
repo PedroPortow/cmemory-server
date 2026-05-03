@@ -6,6 +6,8 @@ type Debugger interface {
 	Stop() error
 	Events() <-chan Event
 	Errors() <-chan error
+
+	// stepInto, stepOut, Continue?
 	Close() error
 }
 
