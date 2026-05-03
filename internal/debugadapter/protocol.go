@@ -1,4 +1,6 @@
-package runner
+package debugadapter
+
+// esse protocol n deve ser especifico pro gdb
 
 type CommandType string
 

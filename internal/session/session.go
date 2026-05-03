@@ -11,6 +11,8 @@ import (
 	"github.com/coder/websocket"
 
 	"tcc-server/internal/compiler"
+	"tcc-server/internal/debugadapter"
+	"tcc-server/internal/debugger"
 	"tcc-server/internal/sandbox"
 )
 
@@ -19,6 +21,9 @@ type Session struct {
 	sessionID string
 
 	sandbox *sandbox.Sandbox
+	debug   debugger.Debugger
+
+	binaryPath string
 
 	inCh  chan InMessage
 	outCh chan OutMessage
@@ -37,26 +42,26 @@ func New(conn *websocket.Conn, sessionID string) *Session {
 	}
 }
 
-func (s *Session) Run(ctx context.Context, sandboxManager *sandbox.Manager) {
+func (session *Session) Run(ctx context.Context, sandboxManager *sandbox.Manager) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	defer s.cleanup()
+	defer session.cleanup()
 
-	sb, err := sandboxManager.Start(ctx, s.sessionID)
+	sb, err := sandboxManager.Start(ctx, session.sessionID)
 	if err != nil {
-		log.Printf("sandbox startup failed for session => %s - %v", s.sessionID, err)
-		_ = s.conn.Close(websocket.StatusInternalError, "sandbox startup failed")
+		log.Printf("sandbox startup failed for session => %s - %v", session.sessionID, err)
+		_ = session.conn.Close(websocket.StatusInternalError, "sandbox startup failed")
 		return
 	}
-	s.sandbox = sb
+	session.sandbox = sb
 
-	go s.readPump(ctx)
-	go s.writePump(ctx)
+	go session.readPump(ctx)
+	go session.writePump(ctx)
 
-	s.send(OutMessage{
+	session.send(OutMessage{
 		Type: EventReady,
 		Payload: ReadyPayload{
-			SessionID: s.sessionID,
+			SessionID: session.sessionID,
 		},
 	})
 
@@ -64,53 +69,59 @@ func (s *Session) Run(ctx context.Context, sandboxManager *sandbox.Manager) {
 		select {
 		case <-ctx.Done():
 			return
-		case err := <-s.errCh:
+		case err := <-session.errCh:
 			if err != nil {
-				log.Printf("session %s stopped: %v", s.sessionID, err)
+				log.Printf("session %s stopped: %v", session.sessionID, err)
 			}
 			return
-		case msg := <-s.inCh:
-			s.handle(ctx, msg)
+		case msg := <-session.inCh:
+			session.handle(ctx, msg)
 		}
 	}
 }
 
-func (s *Session) handle(ctx context.Context, msg InMessage) {
+func (session *Session) handle(ctx context.Context, msg InMessage) {
 	fmt.Println(msg)
 	switch msg.Type {
 	case MsgStart:
-		s.handleStart(ctx, msg)
+		session.start(ctx, msg)
+	case MsgStartDebug:
+		session.startDebug(ctx)
+	case MsgDebugNext:
+		session.debugNext()
+	case MsgStopDebug:
+		session.stopDebug()
 	case MsgStop:
-		s.reportError(nil) // cabo a brincdeira, recebvendo null lá  ta safe
+		session.reportError(nil) // cabo a brincdeira, recebvendo null lá  ta safe
 	default:
-		s.sendError("start", "unknown msg")
+		session.sendError("start", "unknown msg")
 	}
 }
 
-func (s *Session) handleStart(ctx context.Context, msg InMessage) {
+func (session *Session) start(ctx context.Context, msg InMessage) {
 	payload, err := DecodePayload[StartPayload](msg)
 
 	fmt.Println(payload)
 
 	if err != nil {
-		s.sendError("start", "invalid payload ")
+		session.sendError("start", "invalid payload ")
 		return
 	}
 
 	if payload.Source == "" {
-		s.sendError("start", "source is requiredd")
+		session.sendError("start", "source is requiredd")
 		return
 	}
 
 	compileCtx, cancel := context.WithTimeout(ctx, 10*time.Second) // 10 segundin tá bom?
 	defer cancel()
 
-	c := compiler.New(s.sandbox, compiler.DefaultWorkdir)
+	c := compiler.New(session.sandbox, compiler.DefaultWorkdir)
 	result, err := c.Compile(compileCtx, payload.Source)
 	if err != nil {
 		var compileErr *compiler.CompileError
 		if errors.As(err, &compileErr) {
-			s.send(OutMessage{
+			session.send(OutMessage{
 				Type: EventCompileError,
 				Payload: CompileErrorPayload{
 					Stderr: compileErr.Stderr,
@@ -120,16 +131,16 @@ func (s *Session) handleStart(ctx context.Context, msg InMessage) {
 		}
 
 		if errors.Is(compileCtx.Err(), context.DeadlineExceeded) {
-			s.sendError("timeout", "compile timed out")
+			session.sendError("timeout", "compile timed out")
 			return
 		}
 
-		log.Printf("compile failed for session %s: %v", s.sessionID, err)
-		s.sendError("compile", "compile failed")
+		log.Printf("compile failed for session %s: %v", session.sessionID, err)
+		session.sendError("compile", "compile failed")
 		return
 	}
 
-	s.send(OutMessage{
+	session.send(OutMessage{
 		Type: EventCompiled,
 		Payload: CompiledPayload{
 			SourcePath: result.SourcePath,
@@ -138,14 +149,109 @@ func (s *Session) handleStart(ctx context.Context, msg InMessage) {
 			Stderr:     result.Stderr,
 		},
 	})
+
+	session.binaryPath = result.BinaryPath
 }
 
-func (s *Session) readPump(ctx context.Context) {
+func (session *Session) startDebug(ctx context.Context) {
+	if session.binaryPath == "" {
+		session.sendError("debug", "no compiled binary")
+		return
+	}
+
+	if session.debug != nil {
+		_ = session.debug.Close()
+		session.debug = nil
+	}
+
+	client, err := debugadapter.Start(ctx, session.sandbox)
+	if err != nil {
+		log.Printf("start debug runtime failed for session %s: %v", session.sessionID, err)
+		session.sendError("debug", "start debug runtime failed")
+		return
+	}
+
+	session.debug = client
+	go session.watchDebuggerEvents(ctx, client)
+
+	if err := client.Start(session.binaryPath); err != nil {
+		log.Printf("send start to debug runtime failed for session %s: %v", session.sessionID, err)
+		session.sendError("debug", "start debug failed")
+	}
+}
+
+func (session *Session) debugNext() {
+	if session.debug == nil {
+		session.sendError("debug", "debugger is not running")
+		return
+	}
+
+	if err := session.debug.Next(); err != nil {
+		log.Printf("send next to debug runtime failed for session %s: %v", session.sessionID, err)
+		session.sendError("debug", "debug next failed")
+	}
+}
+
+func (session *Session) stopDebug() {
+	if session.debug == nil {
+		return
+	}
+
+	if err := session.debug.Stop(); err != nil {
+		log.Printf("send stop to debug runtime failed for session %s: %v", session.sessionID, err)
+	}
+	_ = session.debug.Close()
+	session.debug = nil
+}
+
+func (session *Session) watchDebuggerEvents(ctx context.Context, client debugger.Debugger) {
 	for {
-		_, data, err := s.conn.Read(ctx)
+		select {
+		case <-ctx.Done():
+			return
+		case err := <-client.Errors():
+			if err != nil {
+				log.Printf("debug runtime failed for session %s: %v", session.sessionID, err)
+				session.sendError("debug", err.Error())
+			}
+		case event, ok := <-client.Events():
+			if !ok {
+				return
+			}
+			session.sendDebuggerEvent(event)
+		}
+	}
+}
+
+func (session *Session) sendDebuggerEvent(event debugger.Event) {
+	switch event.Type {
+	case debugger.EventStarted:
+		session.send(OutMessage{Type: EventDebugStarted, Payload: struct{}{}})
+	case debugger.EventRunning:
+		session.send(OutMessage{Type: EventDebugRunning, Payload: struct{}{}})
+	case debugger.EventPaused:
+		session.send(OutMessage{
+			Type: EventDebugPaused,
+			Payload: DebugPausedPayload{
+				Reason:   event.Reason,
+				File:     event.File,
+				Line:     event.Line,
+				Function: event.Function,
+			},
+		})
+	case debugger.EventError:
+		session.sendError("debug", event.Message)
+	default:
+		log.Printf("ignored debug runtime event for session %s: %s", session.sessionID, event.Type)
+	}
+}
+
+func (session *Session) readPump(ctx context.Context) {
+	for {
+		_, data, err := session.conn.Read(ctx)
 
 		if err != nil {
-			s.reportError(err)
+			session.reportError(err)
 			return
 		}
 
@@ -155,59 +261,67 @@ func (s *Session) readPump(ctx context.Context) {
 		}
 
 		select {
-		case s.inCh <- msg:
+		case session.inCh <- msg:
 		case <-ctx.Done():
 			return
 		}
 	}
 }
 
-func (s *Session) writePump(ctx context.Context) {
+func (session *Session) writePump(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case msg := <-s.outCh:
+		case msg := <-session.outCh:
 			data, err := json.Marshal(msg)
 			if err != nil {
 				log.Printf("marshal err ->>: %v", err)
 				continue
 			}
 
-			if err := s.conn.Write(ctx, websocket.MessageText, data); err != nil {
-				s.reportError(err)
+			if err := session.conn.Write(ctx, websocket.MessageText, data); err != nil {
+				session.reportError(err)
 				return
 			}
 		}
 	}
 }
 
-func (s *Session) cleanup() {
+func (session *Session) cleanup() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	if err := s.sandbox.Close(ctx); err != nil {
-		log.Printf("sandbox CLEANUP FAILED -> %s: %v", s.sessionID, err)
+	if session.debug != nil {
+		_ = session.debug.Close()
+	}
+
+	if session.sandbox == nil {
+		return
+	}
+
+	if err := session.sandbox.Close(ctx); err != nil {
+		log.Printf("sandbox CLEANUP FAILED -> %s: %v", session.sessionID, err)
 	}
 }
 
-func (s *Session) reportError(err error) {
+func (session *Session) reportError(err error) {
 	select {
-	case s.errCh <- err:
+	case session.errCh <- err:
 	default:
 	}
 }
 
-func (s *Session) send(msg OutMessage) {
+func (session *Session) send(msg OutMessage) {
 	select {
-	case s.outCh <- msg:
+	case session.outCh <- msg:
 	default:
-		s.reportError(fmt.Errorf("BUIFFER CHEIO!!!!!!!!"))
+		session.reportError(fmt.Errorf("BUIFFER CHEIO!!!!!!!!"))
 	}
 }
 
-func (s *Session) sendError(code, message string) {
-	s.send(OutMessage{
+func (session *Session) sendError(code, message string) {
+	session.send(OutMessage{
 		Type: EventError,
 		Payload: ErrorPayload{
 			Code:    code,

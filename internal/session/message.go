@@ -5,12 +5,18 @@ import "encoding/json"
 type MessageType string
 
 const (
-	MsgStart MessageType = "start"
-	MsgStop  MessageType = "stop"
+	MsgStart      MessageType = "start"
+	MsgStartDebug MessageType = "start_debug"
+	MsgDebugNext  MessageType = "debug_next"
+	MsgStopDebug  MessageType = "stop_debug"
+	MsgStop       MessageType = "stop"
 
 	EventReady        MessageType = "ready"
 	EventCompiled     MessageType = "compiled"
 	EventCompileError MessageType = "compile_error"
+	EventDebugStarted MessageType = "debug_started"
+	EventDebugRunning MessageType = "debug_running"
+	EventDebugPaused  MessageType = "debug_paused"
 	EventError        MessageType = "error"
 )
 
@@ -41,6 +47,13 @@ type CompiledPayload struct {
 
 type CompileErrorPayload struct {
 	Stderr string `json:"stderr"`
+}
+
+type DebugPausedPayload struct {
+	Reason   string `json:"reason,omitempty"`
+	File     string `json:"file,omitempty"`
+	Line     int    `json:"line,omitempty"`
+	Function string `json:"function,omitempty"`
 }
 
 type ErrorPayload struct {

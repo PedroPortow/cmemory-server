@@ -1,12 +1,29 @@
 package debugger
 
-import "context"
-
 type Debugger interface {
-	// comandos de execucao
 	Start(binaryPath string) error
-	StepOver(ctx context.Context) error
-	StepInto(ctx context.Context) error
-	StepOut(ctx context.Context) error
-	Continue(ctx context.Context) error
+	Next() error
+	Stop() error
+	Events() <-chan Event
+	Errors() <-chan error
+	Close() error
+}
+
+type EventType string
+
+const (
+	EventStarted EventType = "started"
+	EventRunning EventType = "running"
+	EventPaused  EventType = "paused"
+	EventError   EventType = "error"
+)
+
+type Event struct {
+	Type EventType `json:"type"`
+
+	Reason   string `json:"reason,omitempty"`
+	File     string `json:"file,omitempty"`
+	Line     int    `json:"line,omitempty"`
+	Function string `json:"function,omitempty"`
+	Message  string `json:"message,omitempty"`
 }
