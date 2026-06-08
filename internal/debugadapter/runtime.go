@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -80,8 +81,10 @@ func (runtime *Runtime) handle(ctx context.Context, cmd Command) error {
 	switch cmd.Type {
 	case CommandStart:
 		return runtime.start(cmd.BinaryPath)
-	case CommandNext:
-		return runtime.next()
+	case CommandStep:
+		return runtime.step(cmd.Kind)
+	case CommandInput:
+		return runtime.input(cmd.Text)
 	case CommandStop:
 		return runtime.stop()
 	default:
@@ -141,10 +144,27 @@ func (runtime *Runtime) onNotification(notification GDBNotification) {
 	}
 }
 
+// isExitReason reports whether a gdb stopped-reason means the program ended.
+// gdb emits "exited-normally", "exited" (with exit-code), "exited-signalled".
+func isExitReason(reason string) bool {
+	return strings.HasPrefix(reason, "exited")
+}
+
 func (runtime *Runtime) buildPausedEvent(notification GDBNotification) (debugger.Event, error) {
 	payload := notification.Payload()
 
 	reason, _ := payload["reason"].(string)
+
+	// Program ended: no live frame to snapshot. Report exit instead of pause.
+	if isExitReason(reason) {
+		exitCode, _ := payload["exit-code"].(string)
+		return debugger.Event{
+			Type:     debugger.EventExited,
+			Reason:   reason,
+			ExitCode: exitCode,
+		}, nil
+	}
+
 	frame, _ := payload["frame"].(map[string]any)
 
 	file, _ := frame["file"].(string)

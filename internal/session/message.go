@@ -11,9 +11,15 @@ type MessageType string
 const (
 	MsgStart      MessageType = "start"
 	MsgStartDebug MessageType = "start_debug"
-	MsgDebugNext  MessageType = "debug_next"
-	MsgStopDebug  MessageType = "stop_debug"
-	MsgStop       MessageType = "stop"
+
+	MsgDebugNext     MessageType = "debug_next"      // step over
+	MsgDebugStepInto MessageType = "debug_step_into" // step into
+	MsgDebugStepOut  MessageType = "debug_step_out"  // step out (finish frame)
+	MsgDebugContinue MessageType = "debug_continue"  // continue until breakpoint/exit
+	MsgDebugInput    MessageType = "debug_input"     // stdin for the target program
+
+	MsgStopDebug MessageType = "stop_debug"
+	MsgStop      MessageType = "stop"
 
 	EventReady        MessageType = "ready"
 	EventCompiled     MessageType = "compiled"
@@ -21,6 +27,8 @@ const (
 	EventDebugStarted MessageType = "debug_started"
 	EventDebugRunning MessageType = "debug_running"
 	EventDebugPaused  MessageType = "debug_paused"
+	EventDebugExited  MessageType = "debug_exited"
+	EventDebugOutput  MessageType = "debug_output"
 	EventError        MessageType = "error"
 )
 
@@ -59,6 +67,19 @@ type DebugPausedPayload struct {
 	Line     int                       `json:"line,omitempty"`
 	Function string                    `json:"function,omitempty"`
 	Memory   *debugger.MemorySnapshot `json:"memory,omitempty"`
+}
+
+type DebugExitedPayload struct {
+	Reason   string `json:"reason,omitempty"`
+	ExitCode string `json:"exitCode,omitempty"`
+}
+
+type DebugOutputPayload struct {
+	Output string `json:"output"`
+}
+
+type InputPayload struct {
+	Text string `json:"text"`
 }
 
 type ErrorPayload struct {
