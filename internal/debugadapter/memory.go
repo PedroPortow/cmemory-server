@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"time"
 
 	"tcc-server/internal/debugger"
@@ -25,13 +26,56 @@ func (runtime *Runtime) snapshot(currentFile string) (*debugger.MemorySnapshot, 
 	}
 	fmt.Fprintf(os.Stderr, "[snapshot] globals=%d\n", len(globals))
 
+	heap, err := runtime.evaluateHeap()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "list heap: %v\n", err)
+		heap = nil
+	}
+	fmt.Fprintf(os.Stderr, "[snapshot] heap=%d\n", len(heap))
+
 	seq := runtime.snapshotSeq.Add(1)
 	return &debugger.MemorySnapshot{
 		ID:        fmt.Sprintf("snap-%d", seq),
 		Locals:    locals,
 		Globals:   globals,
+		Heap:      heap,
 		CreatedAt: time.Now().UnixMilli(),
 	}, nil
+}
+
+// le os blocos gravados pelo heap tracker (tracker/heap_tracker.c, linkado via --wrap=malloc).
+// __heap_count/__heap_records sao globais do binario, entao da pra ler tudo com data-evaluate-expression.
+func (runtime *Runtime) evaluateHeap() ([]debugger.HeapBlock, error) {
+
+	rawCount, err := runtime.evaluate("__heap_count")
+	if err != nil {
+		return nil, fmt.Errorf("evaluate __heap_count: %w", err)
+	}
+
+	count, err := strconv.ParseUint(rawCount, 10, 64)
+	if err != nil {
+		return nil, fmt.Errorf("parse __heap_count %q: %w", rawCount, err)
+	}
+
+	blocks := make([]debugger.HeapBlock, 0, count)
+	for i := uint64(0); i < count; i++ {
+		addr, err := runtime.evaluate(fmt.Sprintf("__heap_records[%d].ptr", i))
+		if err != nil {
+			return blocks, fmt.Errorf("evaluate record %d ptr: %w", i, err)
+		}
+		rawSize, err := runtime.evaluate(fmt.Sprintf("__heap_records[%d].size", i))
+		if err != nil {
+			return blocks, fmt.Errorf("evaluate record %d size: %w", i, err)
+		}
+		size, err := strconv.ParseUint(rawSize, 10, 64)
+		if err != nil {
+			return blocks, fmt.Errorf("parse record %d size %q: %w", i, rawSize, err)
+		}
+
+		blocks = append(blocks, debugger.HeapBlock{Address: addr, Size: size})
+	}
+
+	return blocks, nil
 }
 
 // -stack-list-variables --simple-values ->

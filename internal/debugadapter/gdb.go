@@ -12,6 +12,9 @@ import (
 	"tcc-server/internal/debugger"
 )
 
+// mesmo path do Dockerfile
+const trackerSource = "/opt/tracker/heap_tracker.c"
+
 func (runtime *Runtime) start(binPath string) error {
 
 	// o amigo onNotification recebe eventos assincronos do gdb
@@ -32,6 +35,12 @@ func (runtime *Runtime) start(binPath string) error {
 	if _, err := runtime.gdb.CheckedSend("file-exec-and-symbols", binPath); err != nil {
 		fmt.Fprintln(os.Stderr, "file-exec-and-symbols failed")
 		return err
+	}
+
+	// o tracker tem -g pro GDB avaliar, mas isso faz o step entrar no wrap e o frame virar heap_tracker.c
+	// mostrando nos globals o codigo de wrap, skip file nunca para dentro do tracker r
+	if _, err := runtime.gdb.CheckedSend("interpreter-exec", "console", "skip file "+trackerSource); err != nil {
+		fmt.Fprintf(os.Stderr, "skip tracker file failed: %v\n", err)
 	}
 
 	// TODO: mandar msg que iniciou

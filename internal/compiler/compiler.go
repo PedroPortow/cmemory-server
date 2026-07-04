@@ -12,6 +12,10 @@ const (
 	DefaultWorkdir    = "/workspace"
 	DefaultSourceName = "main.c"
 	DefaultBinaryName = "program"
+
+	// pre-compilado na imagem do sandbox (Dockerfile). --wrap=malloc redireciona
+	// os malloc do codigo do usuario pro __wrap_malloc do tracker.
+	heapTrackerObject = "/opt/tracker/heap_tracker.o"
 )
 
 type Sandbox interface {
@@ -71,7 +75,9 @@ func (c *Compiler) Compile(ctx context.Context, source string) (*CompileResult, 
 	}
 
 	result, err := c.sandbox.Exec(ctx, sandbox.ExecOptions{
-		Cmd:        []string{"gcc", "-g", "-O0", "-Wall", sourcePath, "-o", binaryPath},
+		// linka o objeto do heap tracker e --wrap=malloc troca as chamadas malloc do usuario por
+		// __wrap_malloc (tracker), que registra o bloco e delega pro __real_malloc.
+		Cmd:        []string{"gcc", "-g", "-O0", "-Wall", sourcePath, heapTrackerObject, "-Wl,--wrap=malloc", "-o", binaryPath},
 		WorkingDir: c.workdir,
 	})
 	if err != nil {
