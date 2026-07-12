@@ -10,14 +10,14 @@ import (
 	"tcc-server/internal/debugger"
 )
 
-// snapshot do frame atual. currentFile (vindo do frame parado)
+// snapshot da call stack inteira. currentFile (vindo do frame parado)
 // filtra os globais pra nao puxar simbolos merdas
-func (runtime *Runtime) snapshot(currentFile string) (*debugger.MemorySnapshot, error) {
-	locals, err := runtime.listLocals()
+func (runtime *Runtime) snapshot(currentFile, threadID string) (*debugger.MemorySnapshot, error) {
+	frames, err := runtime.listFrames(threadID)
 	if err != nil {
-		return nil, fmt.Errorf("list locals: %w", err)
+		return nil, fmt.Errorf("list frames: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "[snapshot] locals=%d\n", len(locals))
+	fmt.Fprintf(os.Stderr, "[snapshot] frames=%d\n", len(frames))
 
 	globals, err := runtime.listGlobals(currentFile)
 	if err != nil {
@@ -36,7 +36,7 @@ func (runtime *Runtime) snapshot(currentFile string) (*debugger.MemorySnapshot, 
 	seq := runtime.snapshotSeq.Add(1)
 	return &debugger.MemorySnapshot{
 		ID:        fmt.Sprintf("snap-%d", seq),
-		Locals:    locals,
+		Frames:    frames,
 		Globals:   globals,
 		Heap:      heap,
 		CreatedAt: time.Now().UnixMilli(),
@@ -78,22 +78,77 @@ func (runtime *Runtime) evaluateHeap() ([]debugger.HeapBlock, error) {
 	return blocks, nil
 }
 
-// -stack-list-variables --simple-values ->
+// -stack-list-frames ->
 //
-//	^done,variables=[{name="x",type="int",value="42"}, ...]
+//	^done,stack=[frame={level="0",func="add",file="io_demo.c",line="6",...}, ...]
+//
+// depois, por frame, -stack-list-variables --thread N --frame M --simple-values,
+// que traz args (arg="1") e locals juntos. Usando --thread/--frame nao precisa
+// de -stack-select-frame, entao heap/globals continuam avaliando no frame 0.
 //
 // --simple-values inclui type+value pra var normais
 // structs/arrays vem so com name (precisaria -data-evaluate-expression pra expandiR)
-func (runtime *Runtime) listLocals() ([]debugger.Variable, error) {
-	result, err := runtime.gdb.CheckedSend("stack-list-variables", "--simple-values")
+func (runtime *Runtime) listFrames(threadID string) ([]debugger.Frame, error) {
+	result, err := runtime.gdb.CheckedSend("stack-list-frames")
 	if err != nil {
 		return nil, err
 	}
 
-	raw, _ := result["payload"].(map[string]any)
-	items, _ := raw["variables"].([]any)
+	payload, _ := result["payload"].(map[string]any)
+	items, _ := payload["stack"].([]any)
 
-	vars := make([]debugger.Variable, 0, len(items))
+	frames := make([]debugger.Frame, 0, len(items))
+	for _, item := range items {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		// a lib pode entregar {frame:{...}} ou o mapa do frame direto
+		if inner, ok := entry["frame"].(map[string]any); ok {
+			entry = inner
+		}
+
+		file, _ := entry["file"].(string)
+		fullname, _ := entry["fullname"].(string)
+		// sem file = sem debug info (__libc_start_main/_start); tracker tambem fica de fora
+		if file == "" || file == trackerSource || fullname == trackerSource {
+			continue
+		}
+
+		function, _ := entry["func"].(string)
+		level, _ := entry["level"].(string)
+		line, err := gdbLine(entry["line"])
+		if err != nil {
+			return nil, err
+		}
+
+		frame := debugger.Frame{Function: function, File: file, Line: line}
+
+		args, locals, err := runtime.listFrameVariables(threadID, level)
+		if err != nil {
+			// um frame ruim nao mata o snapshot inteiro
+			fmt.Fprintf(os.Stderr, "[listFrames] frame %s vars: %v\n", level, err)
+		} else {
+			frame.Args = args
+			frame.Locals = locals
+		}
+
+		frames = append(frames, frame)
+	}
+
+	return frames, nil
+}
+
+func (runtime *Runtime) listFrameVariables(threadID, level string) (args, locals []debugger.Variable, err error) {
+	result, err := runtime.gdb.CheckedSend("stack-list-variables",
+		"--thread", threadID, "--frame", level, "--simple-values")
+	if err != nil {
+		return nil, nil, err
+	}
+
+	payload, _ := result["payload"].(map[string]any)
+	items, _ := payload["variables"].([]any)
+
 	for _, item := range items {
 		entry, ok := item.(map[string]any)
 		if !ok {
@@ -103,18 +158,19 @@ func (runtime *Runtime) listLocals() ([]debugger.Variable, error) {
 		typ, _ := entry["type"].(string)
 		value, _ := entry["value"].(string)
 
-		// Address e best-effort: optimized-out ou registrador retorna erro.
-		addr, _ := runtime.evaluate("(void*)&" + name)
+		v := debugger.Variable{Name: name, Type: typ, Value: value}
 
-		vars = append(vars, debugger.Variable{
-			Name:    name,
-			Type:    typ,
-			Value:   value,
-			Address: addr,
-		})
+		if isArg, _ := entry["arg"].(string); isArg == "1" {
+			args = append(args, v)
+			continue
+		}
+
+		// Address e best-effort: optimized-out ou registrador retorna erro.
+		v.Address, _ = runtime.evaluateInFrame(threadID, level, "(void*)&"+name)
+		locals = append(locals, v)
 	}
 
-	return vars, nil
+	return args, locals, nil
 }
 
 // usa -symbol-info-variables, que retorna simbolos agrupados por arquivo.
@@ -181,8 +237,18 @@ func (runtime *Runtime) listGlobals(currentFile string) ([]debugger.Variable, er
 // evaluate roda -data-evaluate-expression e devolve so o value.
 // Erros viram string vazia -- caller decide se isso e fatal.
 func (runtime *Runtime) evaluate(expr string) (string, error) {
-	fmt.Fprintf(os.Stderr, "[evaluate] expr=%q\n", expr)
-	result, err := runtime.gdb.CheckedSend("data-evaluate-expression", evaluateExpressionArgument(expr))
+	return runtime.evaluateWith(nil, expr)
+}
+
+// evaluateInFrame avalia no contexto de um frame especifico (--thread/--frame).
+func (runtime *Runtime) evaluateInFrame(threadID, level, expr string) (string, error) {
+	return runtime.evaluateWith([]string{"--thread", threadID, "--frame", level}, expr)
+}
+
+func (runtime *Runtime) evaluateWith(opts []string, expr string) (string, error) {
+	fmt.Fprintf(os.Stderr, "[evaluate] expr=%q opts=%v\n", expr, opts)
+	result, err := runtime.gdb.CheckedSend("data-evaluate-expression",
+		append(opts, evaluateExpressionArgument(expr))...)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[evaluate] err=%v\n", err)
 		return "", err
