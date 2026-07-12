@@ -175,7 +175,14 @@ func (runtime *Runtime) buildPausedEvent(notification GDBNotification) (debugger
 		return debugger.Event{}, err
 	}
 
-	memory, err := runtime.snapshot(file)
+	// --frame exige --thread; programa C single-thread e sempre thread 1,
+	// mas o payload do stopped ja traz o id de graca.
+	threadID, _ := payload["thread-id"].(string)
+	if threadID == "" {
+		threadID = "1"
+	}
+
+	memory, err := runtime.snapshot(file, threadID)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "snapshot failed: %v\n", err)
 		memory = nil

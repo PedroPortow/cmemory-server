@@ -13,6 +13,10 @@ RUN apt-get update \
 
 COPY --from=runner-build /out/gdb-runner /usr/local/bin/gdb-runner
 
+# tracker de heap pre-compilado com -g pro gdb avaliar
+COPY tracker/heap_tracker.c /opt/tracker/heap_tracker.c
+RUN gcc -g -O0 -c /opt/tracker/heap_tracker.c -o /opt/tracker/heap_tracker.o
+
 RUN useradd -m -u 10001 runner \
     && mkdir -p /workspace \
     && chown -R runner:runner /workspace
