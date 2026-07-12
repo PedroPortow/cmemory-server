@@ -67,8 +67,12 @@ func (client *Client) Start(binaryPath string) error {
 	})
 }
 
-func (client *Client) Next() error {
-	return client.send(Command{Type: CommandNext})
+func (client *Client) Step(kind debugger.StepKind) error {
+	return client.send(Command{Type: CommandStep, Kind: kind})
+}
+
+func (client *Client) Input(text string) error {
+	return client.send(Command{Type: CommandInput, Text: text})
 }
 
 func (client *Client) Stop() error {

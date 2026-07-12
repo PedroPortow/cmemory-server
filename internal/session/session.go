@@ -88,7 +88,15 @@ func (session *Session) handle(ctx context.Context, msg InMessage) {
 	case MsgStartDebug:
 		session.startDebug(ctx)
 	case MsgDebugNext:
-		session.debugNext()
+		session.step(debugger.StepOver)
+	case MsgDebugStepInto:
+		session.step(debugger.StepInto)
+	case MsgDebugStepOut:
+		session.step(debugger.StepOut)
+	case MsgDebugContinue:
+		session.step(debugger.StepCont)
+	case MsgDebugInput:
+		session.debugInput(msg)
 	case MsgStopDebug:
 		session.stopDebug()
 	case MsgStop:
@@ -180,15 +188,33 @@ func (session *Session) startDebug(ctx context.Context) {
 	}
 }
 
-func (session *Session) debugNext() {
+func (session *Session) step(kind debugger.StepKind) {
 	if session.debug == nil {
 		session.sendError("debug", "debugger is not running")
 		return
 	}
 
-	if err := session.debug.Next(); err != nil {
-		log.Printf("send next to debug runtime failed for session %s: %v", session.sessionID, err)
-		session.sendError("debug", "debug next failed")
+	if err := session.debug.Step(kind); err != nil {
+		log.Printf("send step %q to debug runtime failed for session %s: %v", kind, session.sessionID, err)
+		session.sendError("debug", "debug step failed")
+	}
+}
+
+func (session *Session) debugInput(msg InMessage) {
+	if session.debug == nil {
+		session.sendError("debug", "debugger is not running")
+		return
+	}
+
+	payload, err := DecodePayload[InputPayload](msg)
+	if err != nil {
+		session.sendError("debug", "invalid input payload")
+		return
+	}
+
+	if err := session.debug.Input(payload.Text); err != nil {
+		log.Printf("send input to debug runtime failed for session %s: %v", session.sessionID, err)
+		session.sendError("debug", "debug input failed")
 	}
 }
 
@@ -239,6 +265,19 @@ func (session *Session) sendDebuggerEvent(event debugger.Event) {
 				Function: event.Function,
 				Memory:   event.Memory,
 			},
+		})
+	case debugger.EventExited:
+		session.send(OutMessage{
+			Type: EventDebugExited,
+			Payload: DebugExitedPayload{
+				Reason:   event.Reason,
+				ExitCode: event.ExitCode,
+			},
+		})
+	case debugger.EventOutput:
+		session.send(OutMessage{
+			Type:    EventDebugOutput,
+			Payload: DebugOutputPayload{Output: event.Output},
 		})
 	case debugger.EventError:
 		session.sendError("debug", event.Message)
