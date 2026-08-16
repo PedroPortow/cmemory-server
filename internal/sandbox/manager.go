@@ -1,9 +1,11 @@
 package sandbox
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/docker/docker/client"
 )
@@ -12,33 +14,56 @@ import (
 type Manager struct {
 	client *client.Client
 	config Config
+
+	mu        sync.Mutex
+	sandboxes map[string]struct{}
 }
 
 // NewManager validates the config and opens a Docker client.
 func NewManager(cfg Config) (*Manager, error) {
-	if cfg.ImageName == "" {
-		return nil, errors.New("sandbox img is null")
-	}
-
-	if len(cfg.IdleCommand) == 0 {
-		return nil, errors.New("sandbox idle command is required")
-	}
-
-	if cfg.ContainerPrefix == "" {
-		cfg.ContainerPrefix = defaultContainerPrefix
-	}
-
 	cli, err := client.NewClientWithOpts(client.FromEnv, client.WithAPIVersionNegotiation())
 	if err != nil {
 		return nil, fmt.Errorf("create docker client: %w", err)
 	}
 
-	return &Manager{client: cli, config: cfg}, nil
+	return &Manager{
+		client:    cli,
+		config:    cfg,
+		sandboxes: make(map[string]struct{}),
+	}, nil
 }
 
-// TODO: remove sandboxes still running before closing the client.
-func (m *Manager) Close() error {
-	return m.client.Close()
+// Close removes any sandboxes that survived their sessions, then closes Docker.
+func (m *Manager) Close(ctx context.Context) error {
+	m.mu.Lock()
+	containers := make([]string, 0, len(m.sandboxes))
+	for containerID := range m.sandboxes {
+		containers = append(containers, containerID)
+	}
+	m.mu.Unlock()
+
+	var errs []error
+	for _, containerID := range containers {
+		if err := m.remove(ctx, containerID); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if err := m.client.Close(); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
+}
+
+func (m *Manager) track(containerID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sandboxes[containerID] = struct{}{}
+}
+
+func (m *Manager) untrack(containerID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.sandboxes, containerID)
 }
 
 func (m *Manager) containerName(sessionID string) string {

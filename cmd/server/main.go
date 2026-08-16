@@ -19,13 +19,18 @@ func main() {
 
 	log.SetFlags(log.Ltime)
 
-	sandboxManager, err := sandbox.NewManager(sandbox.ConfigFromEnv())
+	handlerConfig, err := api.ConfigFromEnv()
+	if err != nil {
+		log.Fatalf("load server config: %v", err)
+	}
+
+	sandboxManager, err := sandbox.NewManager(sandbox.DefaultConfig())
 	if err != nil {
 		log.Fatalf("create sandbox manager: %v", err)
 	}
-	defer sandboxManager.Close()
 
-	router := api.NewRouter(sandboxManager)
+	wsHandler := api.NewWebsocketHandler(ctx, sandboxManager, handlerConfig)
+	router := api.NewRouter(wsHandler)
 
 	server := &http.Server{
 		Addr:              ":8080",
@@ -42,12 +47,23 @@ func main() {
 	}()
 
 	<-ctx.Done()
-	log.Print("shutting down http server")
+	log.Print("shutting down server")
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	sessionCtx, cancelSessions := context.WithTimeout(context.Background(), 10*time.Second)
+	if err := wsHandler.Shutdown(sessionCtx); err != nil { // shuts down ws
+		log.Printf("shutdown websocket sessions: %v", err)
+	}
+	cancelSessions()
 
-	if err := server.Shutdown(shutdownCtx); err != nil {
+	httpCtx, cancelHTTP := context.WithTimeout(context.Background(), 10*time.Second)
+	if err := server.Shutdown(httpCtx); err != nil { // shuts down http server
 		log.Printf("shutdown http server: %v", err)
 	}
+	cancelHTTP()
+
+	sandboxCtx, cancelSandboxes := context.WithTimeout(context.Background(), 10*time.Second)
+	if err := sandboxManager.Close(sandboxCtx); err != nil { // removes any sandboxes that survived their sessions, then closes Docker.
+		log.Printf("shutdown sandbox manager: %v", err)
+	}
+	cancelSandboxes()
 }

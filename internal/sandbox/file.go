@@ -11,10 +11,10 @@ import (
 	"github.com/docker/docker/api/types/container"
 )
 
-// Owner can read/write, group and others can read onl
+// DefaultFileMode lets the owner write and everyone read.
 const DefaultFileMode int64 = 0644
 
-// Writes a file to the sandbox container
+// WriteFile writes a file to the sandbox container.
 func (s *Sandbox) WriteFile(ctx context.Context, filePath string, data []byte, mode int64) error {
 	if filePath == "" {
 		return errors.New("file path is required")

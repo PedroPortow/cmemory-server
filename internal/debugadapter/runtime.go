@@ -1,9 +1,9 @@
 package debugadapter
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -36,7 +36,7 @@ type Runtime struct {
 	in  io.Reader
 	out io.Writer
 
-	gdb       *gdbmi.Gdb // instancia do debugger rodando
+	gdb       *gdbmi.Gdb
 	commandMu sync.Mutex
 	enc       *json.Encoder
 	encMu     sync.Mutex
@@ -56,11 +56,10 @@ func NewRuntime(in io.Reader, out io.Writer) *Runtime {
 	}
 }
 
-// fica lendo comandos do stdin e emite eventos no stdout
+// Run reads commands from stdin and emits events to stdout.
 func (runtime *Runtime) Run(ctx context.Context) error {
-	scanner := bufio.NewScanner(runtime.in)
-
-	for scanner.Scan() {
+	decoder := json.NewDecoder(runtime.in)
+	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -68,7 +67,10 @@ func (runtime *Runtime) Run(ctx context.Context) error {
 		}
 
 		var cmd Command
-		if err := json.Unmarshal(scanner.Bytes(), &cmd); err != nil {
+		if err := decoder.Decode(&cmd); err != nil {
+			if errors.Is(err, io.EOF) {
+				return nil
+			}
 			return err
 		}
 
@@ -77,11 +79,8 @@ func (runtime *Runtime) Run(ctx context.Context) error {
 		}
 
 	}
-
-	return scanner.Err()
 }
 
-// processa um comando recebido
 func (runtime *Runtime) handle(ctx context.Context, cmd Command) error {
 	runtime.commandMu.Lock()
 	defer runtime.commandMu.Unlock()
@@ -107,19 +106,7 @@ func (runtime *Runtime) emit(event debugger.Event) error {
 	return runtime.enc.Encode(event)
 }
 
-func printNotification(notification GDBNotification) {
-	b, err := json.MarshalIndent(notification, "", "  ")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "gdb notification: %+v\n", notification)
-		return
-	}
-
-	fmt.Fprintf(os.Stderr, "GDB notification:\n%s\n", b)
-}
-
 func (runtime *Runtime) onNotification(notification GDBNotification) {
-	printNotification(notification)
-
 	class := notification.Class()
 
 	switch class {
@@ -155,8 +142,6 @@ func (runtime *Runtime) onNotification(notification GDBNotification) {
 			}
 		}()
 
-	default:
-		fmt.Fprintf(os.Stderr, "ignored gdb notification class=%s\n", class)
 	}
 }
 
@@ -178,7 +163,7 @@ func (runtime *Runtime) buildPausedEvent(notification GDBNotification) (debugger
 			Type:     debugger.EventExited,
 			Reason:   reason,
 			ExitCode: exitCode,
-			Memory:   runtime.exitSnapshot(),
+			Memory:   runtime.bestExitSnapshot(),
 		}, nil
 	}
 

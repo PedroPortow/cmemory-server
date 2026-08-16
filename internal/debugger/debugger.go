@@ -5,10 +5,16 @@ type Debugger interface {
 	Step(kind StepKind) error
 	Input(text string) error
 	Stop() error
-	Events() <-chan Event
-	Errors() <-chan error
+	Updates() <-chan Update
 
 	Close() error
+}
+
+// Update is one event or terminal error produced by a debugger runtime.
+// A closed Updates channel means the runtime has stopped.
+type Update struct {
+	Event Event
+	Err   error
 }
 
 // StepKind selects how the debugger advances the program. Each kind maps to a

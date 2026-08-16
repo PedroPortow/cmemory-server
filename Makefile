@@ -10,7 +10,12 @@ build:
 tidy:
 	go mod tidy
 
+check:
+	test -z "$$(gofmt -l .)"
+	go vet ./...
+	go test -race ./...
+
 sandbox-image:
 	docker build -t tcc-sandbox:dev .
 
-.PHONY: run run-debug build tidy sandbox-image
+.PHONY: run run-debug build tidy check sandbox-image

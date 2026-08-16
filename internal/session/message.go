@@ -62,16 +62,17 @@ type CompileErrorPayload struct {
 }
 
 type DebugPausedPayload struct {
-	Reason   string                    `json:"reason,omitempty"`
-	File     string                    `json:"file,omitempty"`
-	Line     int                       `json:"line,omitempty"`
-	Function string                    `json:"function,omitempty"`
+	Reason   string                   `json:"reason,omitempty"`
+	File     string                   `json:"file,omitempty"`
+	Line     int                      `json:"line,omitempty"`
+	Function string                   `json:"function,omitempty"`
 	Memory   *debugger.MemorySnapshot `json:"memory,omitempty"`
 }
 
 type DebugExitedPayload struct {
-	Reason   string `json:"reason,omitempty"`
-	ExitCode string `json:"exitCode,omitempty"`
+	Reason   string                   `json:"reason,omitempty"`
+	ExitCode string                   `json:"exitCode,omitempty"`
+	Memory   *debugger.MemorySnapshot `json:"memory,omitempty"`
 }
 
 type DebugOutputPayload struct {

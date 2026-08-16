@@ -2,10 +2,9 @@ package session
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -16,72 +15,141 @@ import (
 	"tcc-server/internal/sandbox"
 )
 
+const (
+	bufferSize     = 16
+	compileTimeout = 10 * time.Second
+	cleanupTimeout = 5 * time.Second
+)
+
+type codeCompiler interface {
+	Compile(context.Context, string) (*compiler.CompileResult, error)
+}
+
 type Session struct {
-	conn      *websocket.Conn
-	sessionID string
+	conn        *websocket.Conn
+	sessionID   string
+	idleTimeout time.Duration
+
+	ctx    context.Context
+	cancel context.CancelFunc
 
 	sandbox *sandbox.Sandbox
 	debug   debugger.Debugger
 
-	binaryPath string
+	compiledBinaryPath string
+	compiler           codeCompiler
+	startDebugger      func(context.Context) (debugger.Debugger, error)
 
-	inCh  chan InMessage
-	outCh chan OutMessage
-	errCh chan error
+	readWG sync.WaitGroup
+
+	inCh         chan incomingMessage
+	debugUpdates <-chan debugger.Update
+	writeMessage func(context.Context, OutMessage) error
 }
 
-const bufferSize = 16
-
-func New(conn *websocket.Conn, sessionID string) *Session {
-	return &Session{
-		conn:      conn,
-		sessionID: sessionID,
-		inCh:      make(chan InMessage, bufferSize),
-		outCh:     make(chan OutMessage, bufferSize),
-		errCh:     make(chan error, 2),
+func New(conn *websocket.Conn, sessionID string, idleTimeout time.Duration) *Session {
+	session := &Session{
+		conn:        conn,
+		sessionID:   sessionID,
+		idleTimeout: idleTimeout,
+		ctx:         context.Background(),
+		inCh:        make(chan incomingMessage, bufferSize),
 	}
+	session.writeMessage = session.writeWebSocketMessage
+	return session
 }
 
 func (session *Session) Run(ctx context.Context, sandboxManager *sandbox.Manager) {
 	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	defer session.cleanup()
+	session.ctx = ctx
+	session.cancel = cancel
+	defer session.close()
 
 	sb, err := sandboxManager.Start(ctx, session.sessionID)
 	if err != nil {
-		log.Printf("sandbox startup failed for session => %s - %v", session.sessionID, err)
+		log.Printf("start sandbox for session %s: %v", session.sessionID, err)
 		_ = session.conn.Close(websocket.StatusInternalError, "sandbox startup failed")
 		return
 	}
 	session.sandbox = sb
+	session.compiler = compiler.New(sb)
+	session.startDebugger = func(ctx context.Context) (debugger.Debugger, error) {
+		return debugadapter.Start(ctx, sb)
+	}
 
+	session.readWG.Add(1)
 	go session.readPump(ctx)
-	go session.writePump(ctx)
 
 	session.send(OutMessage{
-		Type: EventReady,
-		Payload: ReadyPayload{
-			SessionID: session.sessionID,
-		},
+		Type:    EventReady,
+		Payload: ReadyPayload{SessionID: session.sessionID},
 	})
+
+	idleTimer, idle := newIdleTimer(session.idleTimeout)
+	if idleTimer != nil {
+		defer idleTimer.Stop()
+	}
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case err := <-session.errCh:
-			if err != nil {
-				log.Printf("session %s stopped: %v", session.sessionID, err)
-			}
+		case <-idle:
+			_ = session.conn.Close(websocket.StatusPolicyViolation, "session idle timeout")
 			return
-		case msg := <-session.inCh:
-			session.handle(ctx, msg)
+		case incoming, ok := <-session.inCh:
+			if !ok {
+				return
+			}
+			if incoming.err != nil {
+				if errors.Is(incoming.err, errInvalidJSON) {
+					session.sendError("message", "invalid JSON message")
+					continue
+				}
+				logTransportError(session.sessionID, incoming.err)
+				return
+			}
+			resetIdleTimer(idleTimer, session.idleTimeout)
+			session.handle(ctx, incoming.message)
+		case update, ok := <-session.debugUpdates:
+			if !ok {
+				session.debugUpdates = nil
+				session.stopDebugger()
+				continue
+			}
+			if update.Err != nil {
+				log.Printf("debug runtime failed for session %s: %v", session.sessionID, update.Err)
+				session.stopDebugger()
+				session.sendError("debug", update.Err.Error())
+				continue
+			}
+			session.sendDebuggerEvent(update.Event)
 		}
 	}
 }
 
+func newIdleTimer(timeout time.Duration) (*time.Timer, <-chan time.Time) {
+	if timeout <= 0 {
+		return nil, nil
+	}
+	timer := time.NewTimer(timeout)
+	return timer, timer.C
+}
+
+func resetIdleTimer(timer *time.Timer, timeout time.Duration) {
+	if timer == nil {
+		return
+	}
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+	timer.Reset(timeout)
+}
+
 func (session *Session) handle(ctx context.Context, msg InMessage) {
-	fmt.Println(msg)
 	switch msg.Type {
 	case MsgStart:
 		session.start(ctx, msg)
@@ -100,46 +168,48 @@ func (session *Session) handle(ctx context.Context, msg InMessage) {
 	case MsgStopDebug:
 		session.stopDebug()
 	case MsgStop:
-		session.reportError(nil) // cabo a brincdeira, recebvendo null lá  ta safe
+		session.cancel()
 	default:
-		session.sendError("start", "unknown msg")
+		session.sendError("message", "unknown message type")
 	}
 }
 
 func (session *Session) start(ctx context.Context, msg InMessage) {
+	session.stopDebugger()
+	session.compiledBinaryPath = ""
+
 	payload, err := DecodePayload[StartPayload](msg)
-
-	fmt.Println(payload)
-
 	if err != nil {
-		session.sendError("start", "invalid payload ")
+		session.sendError("compile", "invalid start payload")
 		return
 	}
-
 	if payload.Source == "" {
-		session.sendError("start", "source is requiredd")
+		session.sendError("compile", "source is required")
+		return
+	}
+	if session.compiler == nil {
+		session.sendError("compile", "compiler is unavailable")
 		return
 	}
 
-	compileCtx, cancel := context.WithTimeout(ctx, 10*time.Second) // 10 segundin tá bom?
+	compileCtx, cancel := context.WithTimeout(ctx, compileTimeout)
 	defer cancel()
 
-	c := compiler.New(session.sandbox, compiler.DefaultWorkdir)
-	result, err := c.Compile(compileCtx, payload.Source)
+	result, err := session.compiler.Compile(compileCtx, payload.Source)
 	if err != nil {
 		var compileErr *compiler.CompileError
 		if errors.As(err, &compileErr) {
 			session.send(OutMessage{
-				Type: EventCompileError,
-				Payload: CompileErrorPayload{
-					Stderr: compileErr.Stderr,
-				},
+				Type:    EventCompileError,
+				Payload: CompileErrorPayload{Stderr: compileErr.Stderr},
 			})
 			return
 		}
-
 		if errors.Is(compileCtx.Err(), context.DeadlineExceeded) {
 			session.sendError("timeout", "compile timed out")
+			return
+		}
+		if errors.Is(compileCtx.Err(), context.Canceled) {
 			return
 		}
 
@@ -148,6 +218,7 @@ func (session *Session) start(ctx context.Context, msg InMessage) {
 		return
 	}
 
+	session.compiledBinaryPath = result.BinaryPath
 	session.send(OutMessage{
 		Type: EventCompiled,
 		Payload: CompiledPayload{
@@ -157,33 +228,32 @@ func (session *Session) start(ctx context.Context, msg InMessage) {
 			Stderr:     result.Stderr,
 		},
 	})
-
-	session.binaryPath = result.BinaryPath
 }
 
 func (session *Session) startDebug(ctx context.Context) {
-	if session.binaryPath == "" {
+	if session.compiledBinaryPath == "" {
 		session.sendError("debug", "no compiled binary")
 		return
 	}
-
-	if session.debug != nil {
-		_ = session.debug.Close()
-		session.debug = nil
+	if session.startDebugger == nil {
+		session.sendError("debug", "debug runtime is unavailable")
+		return
 	}
 
-	client, err := debugadapter.Start(ctx, session.sandbox)
+	session.stopDebugger()
+	client, err := session.startDebugger(ctx)
 	if err != nil {
-		log.Printf("start debug runtime failed for session %s: %v", session.sessionID, err)
+		log.Printf("start debug runtime for session %s: %v", session.sessionID, err)
 		session.sendError("debug", "start debug runtime failed")
 		return
 	}
 
 	session.debug = client
-	go session.watchDebuggerEvents(ctx, client)
+	session.debugUpdates = client.Updates()
 
-	if err := client.Start(session.binaryPath); err != nil {
-		log.Printf("send start to debug runtime failed for session %s: %v", session.sessionID, err)
+	if err := client.Start(session.compiledBinaryPath); err != nil {
+		log.Printf("start debug program for session %s: %v", session.sessionID, err)
+		session.stopDebugger()
 		session.sendError("debug", "start debug failed")
 	}
 }
@@ -193,9 +263,8 @@ func (session *Session) step(kind debugger.StepKind) {
 		session.sendError("debug", "debugger is not running")
 		return
 	}
-
 	if err := session.debug.Step(kind); err != nil {
-		log.Printf("send step %q to debug runtime failed for session %s: %v", kind, session.sessionID, err)
+		log.Printf("debug step %q failed for session %s: %v", kind, session.sessionID, err)
 		session.sendError("debug", "debug step failed")
 	}
 }
@@ -205,15 +274,13 @@ func (session *Session) debugInput(msg InMessage) {
 		session.sendError("debug", "debugger is not running")
 		return
 	}
-
 	payload, err := DecodePayload[InputPayload](msg)
 	if err != nil {
 		session.sendError("debug", "invalid input payload")
 		return
 	}
-
 	if err := session.debug.Input(payload.Text); err != nil {
-		log.Printf("send input to debug runtime failed for session %s: %v", session.sessionID, err)
+		log.Printf("debug input failed for session %s: %v", session.sessionID, err)
 		session.sendError("debug", "debug input failed")
 	}
 }
@@ -222,30 +289,19 @@ func (session *Session) stopDebug() {
 	if session.debug == nil {
 		return
 	}
-
 	if err := session.debug.Stop(); err != nil {
-		log.Printf("send stop to debug runtime failed for session %s: %v", session.sessionID, err)
+		log.Printf("stop debug program for session %s: %v", session.sessionID, err)
 	}
-	_ = session.debug.Close()
-	session.debug = nil
+	session.stopDebugger()
 }
 
-func (session *Session) watchDebuggerEvents(ctx context.Context, client debugger.Debugger) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case err := <-client.Errors():
-			if err != nil {
-				log.Printf("debug runtime failed for session %s: %v", session.sessionID, err)
-				session.sendError("debug", err.Error())
-			}
-		case event, ok := <-client.Events():
-			if !ok {
-				return
-			}
-			session.sendDebuggerEvent(event)
+func (session *Session) stopDebugger() {
+	session.debugUpdates = nil
+	if session.debug != nil {
+		if err := session.debug.Close(); err != nil {
+			log.Printf("close debug runtime for session %s: %v", session.sessionID, err)
 		}
+		session.debug = nil
 	}
 }
 
@@ -272,100 +328,52 @@ func (session *Session) sendDebuggerEvent(event debugger.Event) {
 			Payload: DebugExitedPayload{
 				Reason:   event.Reason,
 				ExitCode: event.ExitCode,
+				Memory:   event.Memory,
 			},
 		})
 	case debugger.EventOutput:
-		session.send(OutMessage{
-			Type:    EventDebugOutput,
-			Payload: DebugOutputPayload{Output: event.Output},
-		})
+		session.send(OutMessage{Type: EventDebugOutput, Payload: DebugOutputPayload{Output: event.Output}})
 	case debugger.EventError:
 		session.sendError("debug", event.Message)
 	default:
-		log.Printf("ignored debug runtime event for session %s: %s", session.sessionID, event.Type)
-	}
-}
-
-func (session *Session) readPump(ctx context.Context) {
-	for {
-		_, data, err := session.conn.Read(ctx)
-
-		if err != nil {
-			session.reportError(err)
-			return
-		}
-
-		var msg InMessage
-		if err := json.Unmarshal(data, &msg); err != nil {
-			continue
-		}
-
-		select {
-		case session.inCh <- msg:
-		case <-ctx.Done():
-			return
-		}
-	}
-}
-
-func (session *Session) writePump(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case msg := <-session.outCh:
-			data, err := json.Marshal(msg)
-			if err != nil {
-				log.Printf("marshal err ->>: %v", err)
-				continue
-			}
-
-			if err := session.conn.Write(ctx, websocket.MessageText, data); err != nil {
-				session.reportError(err)
-				return
-			}
-		}
-	}
-}
-
-func (session *Session) cleanup() {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if session.debug != nil {
-		_ = session.debug.Close()
-	}
-
-	if session.sandbox == nil {
-		return
-	}
-
-	if err := session.sandbox.Close(ctx); err != nil {
-		log.Printf("sandbox CLEANUP FAILED -> %s: %v", session.sessionID, err)
-	}
-}
-
-func (session *Session) reportError(err error) {
-	select {
-	case session.errCh <- err:
-	default:
+		log.Printf("ignore debug runtime event %q for session %s", event.Type, session.sessionID)
 	}
 }
 
 func (session *Session) send(msg OutMessage) {
-	select {
-	case session.outCh <- msg:
-	default:
-		session.reportError(fmt.Errorf("BUIFFER CHEIO!!!!!!!!"))
+	session.sendContext(session.ctx, msg)
+}
+
+func (session *Session) sendContext(ctx context.Context, msg OutMessage) {
+	if err := session.writeMessage(ctx, msg); err != nil {
+		log.Printf("write websocket message for session %s: %v", session.sessionID, err)
+		if session.cancel != nil {
+			session.cancel()
+		}
 	}
 }
 
 func (session *Session) sendError(code, message string) {
 	session.send(OutMessage{
-		Type: EventError,
-		Payload: ErrorPayload{
-			Code:    code,
-			Message: message,
-		},
+		Type:    EventError,
+		Payload: ErrorPayload{Code: code, Message: message},
 	})
+}
+
+func (session *Session) close() {
+	session.cancel()
+	if session.conn != nil {
+		session.conn.CloseNow()
+	}
+	session.stopDebugger()
+	session.readWG.Wait()
+
+	if session.sandbox == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), cleanupTimeout)
+	defer cancel()
+	if err := session.sandbox.Close(ctx); err != nil {
+		log.Printf("clean sandbox for session %s: %v", session.sessionID, err)
+	}
 }

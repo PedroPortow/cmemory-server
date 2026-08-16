@@ -1,6 +1,6 @@
 package debugger
 
-// representa uma variavel observada pelo debugger (loc, arg ou global)
+// Variable is a local, argument, or global observed by the debugger.
 type Variable struct {
 	Name    string `json:"name"`
 	Type    string `json:"type,omitempty"`
@@ -16,7 +16,7 @@ const (
 	HeapStatusFreed     HeapStatus = "freed"
 )
 
-// bloco alocado com malloc (por nequanto, deopis calloc/realloc e td mais), capturado pelo heap tracker (--wrap=malloc)
+// HeapBlock is an allocation captured by the linker-wrapped heap tracker.
 type HeapBlock struct {
 	Address string     `json:"address"`
 	Size    uint64     `json:"size"`
@@ -57,7 +57,7 @@ type MemoryIssue struct {
 	Message string          `json:"message"`
 }
 
-// um frame da call stack. Args separado de Locals pro client montar a assinatura.
+// Frame keeps arguments separate so the client can render a call signature.
 type Frame struct {
 	Function string     `json:"function"`
 	File     string     `json:"file,omitempty"`

@@ -1,7 +1,5 @@
 package debugadapter
 
-// esse protocol n deve ser especifico pro gdb
-
 import "tcc-server/internal/debugger"
 
 type CommandType string

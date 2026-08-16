@@ -6,12 +6,9 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
-
-	"tcc-server/internal/api/handlers"
-	"tcc-server/internal/sandbox"
 )
 
-func NewRouter(sandboxManager *sandbox.Manager) http.Handler {
+func NewRouter(ws *WebsocketHandler) http.Handler {
 	router := chi.NewRouter()
 
 	router.Use(middleware.RequestID)
@@ -22,7 +19,6 @@ func NewRouter(sandboxManager *sandbox.Manager) http.Handler {
 		fmt.Fprint(w, "ok")
 	})
 
-	ws := &handlers.WebsocketHandler{SandboxManager: sandboxManager}
 	router.Get("/ws", ws.Serve)
 
 	return router

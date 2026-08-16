@@ -44,6 +44,16 @@ func (s *Sandbox) Exec(ctx context.Context, opts ExecOptions) (*ExecResult, erro
 	}
 	defer execConn.Close()
 
+	copyDone := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			execConn.Close()
+		case <-copyDone:
+		}
+	}()
+	defer close(copyDone)
+
 	if len(opts.Stdin) > 0 {
 		if _, err := execConn.Conn.Write(opts.Stdin); err != nil {
 			return nil, fmt.Errorf("write exec stdin: %w", err)
@@ -55,7 +65,13 @@ func (s *Sandbox) Exec(ctx context.Context, opts ExecOptions) (*ExecResult, erro
 
 	var stdout, stderr bytes.Buffer
 	if _, err := stdcopy.StdCopy(&stdout, &stderr, execConn.Reader); err != nil && !errors.Is(err, io.EOF) {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		return nil, fmt.Errorf("copy exec output: %w", err)
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 
 	inspect, err := s.manager.client.ContainerExecInspect(ctx, resp.ID)
