@@ -77,7 +77,12 @@ func (c *Compiler) Compile(ctx context.Context, source string) (*CompileResult, 
 	result, err := c.sandbox.Exec(ctx, sandbox.ExecOptions{
 		// linka o objeto do heap tracker e --wrap=malloc troca as chamadas malloc do usuario por
 		// __wrap_malloc (tracker), que registra o bloco e delega pro __real_malloc.
-		Cmd:        []string{"gcc", "-g", "-O0", "-Wall", sourcePath, heapTrackerObject, "-Wl,--wrap=malloc", "-o", binaryPath},
+		Cmd: []string{
+			"gcc", "-g", "-O0", "-fno-omit-frame-pointer", "-Wall", "-Wextra",
+			sourcePath, heapTrackerObject,
+			"-Wl,--wrap=malloc", "-Wl,--wrap=calloc", "-Wl,--wrap=realloc", "-Wl,--wrap=free",
+			"-o", binaryPath,
+		},
 		WorkingDir: c.workdir,
 	})
 	if err != nil {

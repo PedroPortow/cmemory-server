@@ -30,9 +30,9 @@ func DefaultConfig() Config {
 		ImageName:       defaultSandboxImg,
 		ContainerPrefix: defaultContainerPrefix,
 		IdleCommand:     []string{"sleep", "infinity"},
-		MemoryBytes:     1 << 30, // 1GB mais ou menos
-		NanoCPUs:        1_000_000_000,
-		PidsLimit:       128,
+		MemoryBytes:     256 << 20,   // 256MB
+		NanoCPUs:        500_000_000, // 0.5 CPU
+		PidsLimit:       64,
 		StartTimeout:    10 * time.Second,
 		StopTimeout:     5 * time.Second,
 		NetworkDisabled: true,

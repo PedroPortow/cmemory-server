@@ -1,10 +1,10 @@
 package debugadapter
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"tcc-server/internal/debugger"
@@ -12,33 +12,43 @@ import (
 
 // snapshot da call stack inteira. currentFile (vindo do frame parado)
 // filtra os globais pra nao puxar simbolos merdas
-func (runtime *Runtime) snapshot(currentFile, threadID string) (*debugger.MemorySnapshot, error) {
+func (runtime *Runtime) snapshot(currentFile, threadID string, final bool) (*debugger.MemorySnapshot, error) {
 	frames, err := runtime.listFrames(threadID)
 	if err != nil {
 		return nil, fmt.Errorf("list frames: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "[snapshot] frames=%d\n", len(frames))
+	if final && len(frames) == 0 && runtime.lastSnapshot != nil {
+		frames = runtime.lastSnapshot.Frames
+	}
 
 	globals, err := runtime.listGlobals(currentFile)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "list globals: %v\n", err)
-		globals = nil
+		globals = []debugger.Variable{}
 	}
-	fmt.Fprintf(os.Stderr, "[snapshot] globals=%d\n", len(globals))
+	if final && len(globals) == 0 && runtime.lastSnapshot != nil {
+		globals = runtime.lastSnapshot.Globals
+	}
 
 	heap, err := runtime.evaluateHeap()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "list heap: %v\n", err)
-		heap = nil
+		return nil, fmt.Errorf("list heap: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "[snapshot] heap=%d\n", len(heap))
+
+	issues, err := runtime.evaluateHeapIssues()
+	if err != nil {
+		return nil, fmt.Errorf("list heap issues: %w", err)
+	}
+	pointers, issues := analyzeMemory(frames, globals, heap, issues, final)
 
 	seq := runtime.snapshotSeq.Add(1)
 	return &debugger.MemorySnapshot{
 		ID:        fmt.Sprintf("snap-%d", seq),
-		Frames:    frames,
-		Globals:   globals,
-		Heap:      heap,
+		Frames:    nonNil(frames),
+		Globals:   nonNil(globals),
+		Heap:      nonNil(heap),
+		Pointers:  pointers,
+		Issues:    issues,
 		CreatedAt: time.Now().UnixMilli(),
 	}, nil
 }
@@ -52,7 +62,7 @@ func (runtime *Runtime) evaluateHeap() ([]debugger.HeapBlock, error) {
 		return nil, fmt.Errorf("evaluate __heap_count: %w", err)
 	}
 
-	count, err := strconv.ParseUint(rawCount, 10, 64)
+	count, err := parseGDBUint(rawCount)
 	if err != nil {
 		return nil, fmt.Errorf("parse __heap_count %q: %w", rawCount, err)
 	}
@@ -67,15 +77,72 @@ func (runtime *Runtime) evaluateHeap() ([]debugger.HeapBlock, error) {
 		if err != nil {
 			return blocks, fmt.Errorf("evaluate record %d size: %w", i, err)
 		}
-		size, err := strconv.ParseUint(rawSize, 10, 64)
+		size, err := parseGDBUint(rawSize)
 		if err != nil {
 			return blocks, fmt.Errorf("parse record %d size %q: %w", i, rawSize, err)
 		}
 
-		blocks = append(blocks, debugger.HeapBlock{Address: addr, Size: size})
+		rawStatus, err := runtime.evaluate(fmt.Sprintf("__heap_records[%d].status", i))
+		if err != nil {
+			return blocks, fmt.Errorf("evaluate record %d status: %w", i, err)
+		}
+		statusValue, err := parseGDBUint(rawStatus)
+		if err != nil {
+			return blocks, fmt.Errorf("parse record %d status %q: %w", i, rawStatus, err)
+		}
+		status := debugger.HeapStatusAllocated
+		switch statusValue {
+		case 1:
+		case 2:
+			status = debugger.HeapStatusFreed
+		default:
+			return blocks, fmt.Errorf("record %d has unknown status %d", i, statusValue)
+		}
+		blocks = append(blocks, debugger.HeapBlock{Address: canonicalAddress(addr), Size: size, Status: status})
 	}
 
 	return blocks, nil
+}
+
+func (runtime *Runtime) evaluateHeapIssues() ([]debugger.MemoryIssue, error) {
+	rawCount, err := runtime.evaluate("__heap_issue_count")
+	if err != nil {
+		return nil, err
+	}
+	count, err := parseGDBUint(rawCount)
+	if err != nil {
+		return nil, fmt.Errorf("parse __heap_issue_count %q: %w", rawCount, err)
+	}
+
+	issues := make([]debugger.MemoryIssue, 0, count)
+	for i := uint64(0); i < count; i++ {
+		address, err := runtime.evaluate(fmt.Sprintf("__heap_issues[%d].ptr", i))
+		if err != nil {
+			return issues, err
+		}
+		rawKind, err := runtime.evaluate(fmt.Sprintf("__heap_issues[%d].kind", i))
+		if err != nil {
+			return issues, err
+		}
+		kind, err := parseGDBUint(rawKind)
+		if err != nil {
+			return issues, err
+		}
+		address = canonicalAddress(address)
+		issue := debugger.MemoryIssue{Address: address}
+		switch kind {
+		case 1:
+			issue.Kind = debugger.MemoryIssueDoubleFree
+			issue.Message = "address released more than once: " + address
+		case 2:
+			issue.Kind = debugger.MemoryIssueInvalidFree
+			issue.Message = "attempted to release untracked address " + address
+		default:
+			return issues, fmt.Errorf("heap issue %d has unknown kind %d", i, kind)
+		}
+		issues = append(issues, issue)
+	}
+	return issues, nil
 }
 
 // -stack-list-frames ->
@@ -122,7 +189,13 @@ func (runtime *Runtime) listFrames(threadID string) ([]debugger.Frame, error) {
 			return nil, err
 		}
 
-		frame := debugger.Frame{Function: function, File: file, Line: line}
+		frame := debugger.Frame{
+			Function: function,
+			File:     file,
+			Line:     line,
+			Args:     []debugger.Variable{},
+			Locals:   []debugger.Variable{},
+		}
 
 		args, locals, err := runtime.listFrameVariables(threadID, level)
 		if err != nil {
@@ -158,19 +231,32 @@ func (runtime *Runtime) listFrameVariables(threadID, level string) (args, locals
 		typ, _ := entry["type"].(string)
 		value, _ := entry["value"].(string)
 
-		v := debugger.Variable{Name: name, Type: typ, Value: value}
+		v := runtime.locateVariable(threadID, level, debugger.Variable{Name: name, Type: typ, Value: value})
 
 		if isArg, _ := entry["arg"].(string); isArg == "1" {
 			args = append(args, v)
 			continue
 		}
 
-		// Address e best-effort: optimized-out ou registrador retorna erro.
-		v.Address, _ = runtime.evaluateInFrame(threadID, level, "(void*)&"+name)
 		locals = append(locals, v)
 	}
 
-	return args, locals, nil
+	return nonNil(args), nonNil(locals), nil
+}
+
+func (runtime *Runtime) locateVariable(threadID, level string, variable debugger.Variable) debugger.Variable {
+	// --simple-values omite value de array/struct/union; busca sob demanda.
+	// ponytail: um round-trip extra so pros agregados. --all-values traria tudo
+	// de uma vez, mas um simbolo ruim derruba o frame inteiro.
+	if variable.Value == "" {
+		variable.Value, _ = runtime.evaluateInFrame(threadID, level, variable.Name)
+	}
+	variable.Address, _ = runtime.evaluateInFrame(threadID, level, "(void*)&"+variable.Name)
+	variable.Address = canonicalAddress(variable.Address)
+	if rawSize, err := runtime.evaluateInFrame(threadID, level, "sizeof("+variable.Name+")"); err == nil {
+		variable.Size, _ = parseGDBUint(rawSize)
+	}
+	return variable
 }
 
 // usa -symbol-info-variables, que retorna simbolos agrupados por arquivo.
@@ -186,17 +272,11 @@ func (runtime *Runtime) listGlobals(currentFile string) ([]debugger.Variable, er
 	if err != nil {
 		return nil, err
 	}
-
-	if raw, mErr := json.MarshalIndent(result, "", "  "); mErr == nil {
-		fmt.Fprintf(os.Stderr, "[listGlobals] raw result:\n%s\n", raw)
-	}
-
 	payload, _ := result["payload"].(map[string]any)
 	symbols, _ := payload["symbols"].(map[string]any)
 	debug, _ := symbols["debug"].([]any)
-	fmt.Fprintf(os.Stderr, "[listGlobals] debug-files=%d\n", len(debug))
 
-	var vars []debugger.Variable
+	vars := make([]debugger.Variable, 0)
 	for _, fileEntry := range debug {
 		file, ok := fileEntry.(map[string]any)
 		if !ok {
@@ -221,12 +301,15 @@ func (runtime *Runtime) listGlobals(currentFile string) ([]debugger.Variable, er
 
 			value, _ := runtime.evaluate(name)
 			addr, _ := runtime.evaluate("(void*)&" + name)
+			rawSize, _ := runtime.evaluate("sizeof(" + name + ")")
+			size, _ := parseGDBUint(rawSize)
 
 			vars = append(vars, debugger.Variable{
 				Name:    name,
 				Type:    typ,
 				Value:   value,
-				Address: addr,
+				Address: canonicalAddress(addr),
+				Size:    size,
 			})
 		}
 	}
@@ -246,11 +329,9 @@ func (runtime *Runtime) evaluateInFrame(threadID, level, expr string) (string, e
 }
 
 func (runtime *Runtime) evaluateWith(opts []string, expr string) (string, error) {
-	fmt.Fprintf(os.Stderr, "[evaluate] expr=%q opts=%v\n", expr, opts)
 	result, err := runtime.gdb.CheckedSend("data-evaluate-expression",
 		append(opts, evaluateExpressionArgument(expr))...)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[evaluate] err=%v\n", err)
 		return "", err
 	}
 	payload, _ := result["payload"].(map[string]any)
@@ -260,4 +341,235 @@ func (runtime *Runtime) evaluateWith(opts []string, expr string) (string, error)
 
 func evaluateExpressionArgument(expr string) string {
 	return expr
+}
+
+func parseGDBUint(value string) (uint64, error) {
+	return strconv.ParseUint(strings.TrimSpace(value), 0, 64)
+}
+
+func nonNil[T any](values []T) []T {
+	if values == nil {
+		return []T{}
+	}
+	return values
+}
+
+type memoryRegion struct {
+	start uint64
+	size  uint64
+	kind  debugger.PointerTargetKind
+	label string
+}
+
+func analyzeMemory(
+	frames []debugger.Frame,
+	globals []debugger.Variable,
+	heap []debugger.HeapBlock,
+	issues []debugger.MemoryIssue,
+	final bool,
+) ([]debugger.PointerReference, []debugger.MemoryIssue) {
+	stackRegions := make([]memoryRegion, 0)
+	pointers := make([]debugger.PointerReference, 0)
+	for frameIndex, frame := range frames {
+		stackRegions = appendVariableRegions(stackRegions, frame.Args, debugger.PointerTargetStack, fmt.Sprintf("frame[%d].arg", frameIndex))
+		stackRegions = appendVariableRegions(stackRegions, frame.Locals, debugger.PointerTargetStack, fmt.Sprintf("frame[%d].local", frameIndex))
+		pointers = appendVariablePointers(pointers, frame.Args, fmt.Sprintf("frame[%d].arg", frameIndex))
+		pointers = appendVariablePointers(pointers, frame.Locals, fmt.Sprintf("frame[%d].local", frameIndex))
+	}
+
+	globalRegions := appendVariableRegions(nil, globals, debugger.PointerTargetGlobal, "global")
+	pointers = appendVariablePointers(pointers, globals, "global")
+	allocated, freed := heapRegions(heap)
+
+	for i := range pointers {
+		target, ok := parseAddress(pointers[i].TargetAddress)
+		if !ok {
+			pointers[i].TargetKind = debugger.PointerTargetUnknown
+			continue
+		}
+		pointers[i].TargetAddress = formatAddress(target)
+		if target == 0 {
+			pointers[i].TargetKind = debugger.PointerTargetNull
+			continue
+		}
+
+		for _, regions := range [][]memoryRegion{stackRegions, globalRegions, allocated, freed} {
+			if region, found := containingRegion(regions, target); found {
+				pointers[i].TargetKind = region.kind
+				pointers[i].TargetLabel = region.label
+				break
+			}
+		}
+		if pointers[i].TargetKind == "" {
+			pointers[i].TargetKind = debugger.PointerTargetUnknown
+		}
+	}
+
+	issues = append([]debugger.MemoryIssue{}, issues...)
+	for _, pointer := range pointers {
+		if pointer.TargetKind != debugger.PointerTargetDangling {
+			continue
+		}
+		address := pointer.SourceAddress
+		if address == "" {
+			address = pointer.TargetAddress
+		}
+		issues = append(issues, debugger.MemoryIssue{
+			Kind:    debugger.MemoryIssueDanglingPointer,
+			Address: address,
+			Message: fmt.Sprintf("%s points to freed heap block at %s", pointer.Source, pointer.TargetAddress),
+		})
+	}
+	if final {
+		issues = append(issues, leakIssues(heap)...)
+	}
+
+	return nonNil(pointers), nonNil(issues)
+}
+
+func appendVariableRegions(regions []memoryRegion, variables []debugger.Variable, kind debugger.PointerTargetKind, prefix string) []memoryRegion {
+	for _, variable := range variables {
+		address, ok := parseAddress(variable.Address)
+		if !ok {
+			continue
+		}
+		size := variable.Size
+		if size == 0 {
+			size = 1
+		}
+		regions = append(regions, memoryRegion{start: address, size: size, kind: kind, label: prefix + "." + variable.Name})
+	}
+	return regions
+}
+
+func appendVariablePointers(pointers []debugger.PointerReference, variables []debugger.Variable, prefix string) []debugger.PointerReference {
+	for _, variable := range variables {
+		if !strings.Contains(variable.Type, "*") {
+			continue
+		}
+		pointers = append(pointers, debugger.PointerReference{
+			Source:        prefix + "." + variable.Name,
+			SourceAddress: canonicalAddress(variable.Address),
+			TargetAddress: strings.TrimSpace(variable.Value),
+		})
+	}
+	return pointers
+}
+
+func heapRegions(heap []debugger.HeapBlock) (allocated, freed []memoryRegion) {
+	for _, block := range heap {
+		address, ok := parseAddress(block.Address)
+		if !ok {
+			continue
+		}
+		size := block.Size
+		if size == 0 {
+			size = 1
+		}
+		region := memoryRegion{start: address, size: size, label: "heap@" + formatAddress(address)}
+		if block.Status == debugger.HeapStatusFreed {
+			region.kind = debugger.PointerTargetDangling
+			freed = append(freed, region)
+		} else {
+			region.kind = debugger.PointerTargetHeap
+			allocated = append(allocated, region)
+		}
+	}
+	return allocated, freed
+}
+
+func containingRegion(regions []memoryRegion, address uint64) (memoryRegion, bool) {
+	for _, region := range regions {
+		if address >= region.start && address-region.start < region.size {
+			return region, true
+		}
+	}
+	return memoryRegion{}, false
+}
+
+func leakIssues(heap []debugger.HeapBlock) []debugger.MemoryIssue {
+	issues := make([]debugger.MemoryIssue, 0)
+	for _, block := range heap {
+		if block.Status != debugger.HeapStatusAllocated {
+			continue
+		}
+		issues = append(issues, debugger.MemoryIssue{
+			Kind:    debugger.MemoryIssueLeak,
+			Address: block.Address,
+			Message: fmt.Sprintf("%d-byte allocation at %s was not freed", block.Size, block.Address),
+		})
+	}
+	return issues
+}
+
+func parseAddress(value string) (uint64, bool) {
+	value = strings.TrimSpace(value)
+	if value == "0" || value == "(nil)" {
+		return 0, true
+	}
+	start := strings.Index(value, "0x")
+	if start < 0 {
+		return 0, false
+	}
+	end := start + 2
+	for end < len(value) && strings.ContainsRune("0123456789abcdefABCDEF", rune(value[end])) {
+		end++
+	}
+	if end == start+2 {
+		return 0, false
+	}
+	address, err := strconv.ParseUint(value[start+2:end], 16, 64)
+	return address, err == nil
+}
+
+func formatAddress(address uint64) string {
+	return fmt.Sprintf("0x%x", address)
+}
+
+func canonicalAddress(value string) string {
+	address, ok := parseAddress(value)
+	if !ok {
+		return strings.TrimSpace(value)
+	}
+	return formatAddress(address)
+}
+
+func (runtime *Runtime) bestExitSnapshot() *debugger.MemorySnapshot {
+	if runtime.finalSnapshot != nil {
+		return runtime.finalSnapshot
+	}
+
+	seq := runtime.snapshotSeq.Add(1)
+	if runtime.lastSnapshot == nil {
+		return runtime.emptySnapshotWithSequence(seq)
+	}
+
+	last := runtime.lastSnapshot
+	issues := append([]debugger.MemoryIssue{}, last.Issues...)
+	issues = append(issues, leakIssues(last.Heap)...)
+	return &debugger.MemorySnapshot{
+		ID:        fmt.Sprintf("snap-%d", seq),
+		Frames:    nonNil(last.Frames),
+		Globals:   nonNil(last.Globals),
+		Heap:      nonNil(last.Heap),
+		Pointers:  nonNil(last.Pointers),
+		Issues:    nonNil(issues),
+		CreatedAt: time.Now().UnixMilli(),
+	}
+}
+
+func (runtime *Runtime) emptySnapshot() *debugger.MemorySnapshot {
+	return runtime.emptySnapshotWithSequence(runtime.snapshotSeq.Add(1))
+}
+
+func (runtime *Runtime) emptySnapshotWithSequence(sequence int64) *debugger.MemorySnapshot {
+	return &debugger.MemorySnapshot{
+		ID:        fmt.Sprintf("snap-%d", sequence),
+		Frames:    []debugger.Frame{},
+		Globals:   []debugger.Variable{},
+		Heap:      []debugger.HeapBlock{},
+		Pointers:  []debugger.PointerReference{},
+		Issues:    []debugger.MemoryIssue{},
+		CreatedAt: time.Now().UnixMilli(),
+	}
 }

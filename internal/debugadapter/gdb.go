@@ -13,9 +13,16 @@ import (
 )
 
 // mesmo path do Dockerfile
-const trackerSource = "/opt/tracker/heap_tracker.c"
+const (
+	trackerSource    = "/opt/tracker/heap_tracker.c"
+	trackerFinalizer = "__heap_tracker_finalize"
+)
 
 func (runtime *Runtime) start(binPath string) error {
+	runtime.finishing.Store(false)
+	runtime.lastFile = ""
+	runtime.lastSnapshot = nil
+	runtime.finalSnapshot = nil
 
 	// o amigo onNotification recebe eventos assincronos do gdb
 	gdb, err := gdbmi.New(func(notification map[string]any) {
@@ -47,6 +54,9 @@ func (runtime *Runtime) start(binPath string) error {
 	if _, err := runtime.gdb.CheckedSend("break-insert", "main"); err != nil {
 		fmt.Fprintln(os.Stderr, "break-insert failed")
 		return err
+	}
+	if _, err := runtime.gdb.CheckedSend("break-insert", trackerFinalizer); err != nil {
+		return fmt.Errorf("break at heap finalizer: %w", err)
 	}
 	// TODO: mandar msg que breakpoint
 	if err := runtime.emit(debugger.Event{Type: debugger.EventStarted}); err != nil {

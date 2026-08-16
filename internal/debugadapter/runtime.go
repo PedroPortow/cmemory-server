@@ -36,11 +36,16 @@ type Runtime struct {
 	in  io.Reader
 	out io.Writer
 
-	gdb   *gdbmi.Gdb // instancia do debugger rodando
-	enc   *json.Encoder
-	encMu sync.Mutex
+	gdb       *gdbmi.Gdb // instancia do debugger rodando
+	commandMu sync.Mutex
+	enc       *json.Encoder
+	encMu     sync.Mutex
 
-	snapshotSeq atomic.Int64 // numero unico usando operacoes atomicas q legal em golang
+	snapshotSeq   atomic.Int64
+	finishing     atomic.Bool
+	lastFile      string
+	lastSnapshot  *debugger.MemorySnapshot
+	finalSnapshot *debugger.MemorySnapshot
 }
 
 func NewRuntime(in io.Reader, out io.Writer) *Runtime {
@@ -78,6 +83,9 @@ func (runtime *Runtime) Run(ctx context.Context) error {
 
 // processa um comando recebido
 func (runtime *Runtime) handle(ctx context.Context, cmd Command) error {
+	runtime.commandMu.Lock()
+	defer runtime.commandMu.Unlock()
+
 	switch cmd.Type {
 	case CommandStart:
 		return runtime.start(cmd.BinaryPath)
@@ -116,6 +124,9 @@ func (runtime *Runtime) onNotification(notification GDBNotification) {
 
 	switch class {
 	case "running":
+		if runtime.finishing.Load() {
+			return
+		}
 		if err := runtime.emit(debugger.Event{Type: debugger.EventRunning}); err != nil {
 			fmt.Fprintf(os.Stderr, "emit running event: %v\n", err)
 		}
@@ -128,14 +139,19 @@ func (runtime *Runtime) onNotification(notification GDBNotification) {
 		// Se algo aqui chamar CheckedSend (preciso pra buildar osnapshot de memoria), o reader fica bloqueado
 		// esperando uma resposta que so ele consegue entregar e boom deadlock
 		go func() {
+			runtime.commandMu.Lock()
+			defer runtime.commandMu.Unlock()
+
 			event, err := runtime.buildPausedEvent(notification)
 			if err != nil {
 				_ = runtime.emit(debugger.Event{Type: debugger.EventError, Message: err.Error()})
 				return
 			}
 
-			if err := runtime.emit(event); err != nil {
-				fmt.Fprintf(os.Stderr, "emit paused event: %v\n", err)
+			if event.Type != "" {
+				if err := runtime.emit(event); err != nil {
+					fmt.Fprintf(os.Stderr, "emit paused event: %v\n", err)
+				}
 			}
 		}()
 
@@ -162,6 +178,7 @@ func (runtime *Runtime) buildPausedEvent(notification GDBNotification) (debugger
 			Type:     debugger.EventExited,
 			Reason:   reason,
 			ExitCode: exitCode,
+			Memory:   runtime.exitSnapshot(),
 		}, nil
 	}
 
@@ -182,12 +199,28 @@ func (runtime *Runtime) buildPausedEvent(notification GDBNotification) (debugger
 		threadID = "1"
 	}
 
-	memory, err := runtime.snapshot(file, threadID)
+	if function == trackerFinalizer {
+		memory, snapshotErr := runtime.snapshot(runtime.lastFile, threadID, true)
+		if snapshotErr == nil {
+			runtime.finalSnapshot = memory
+		} else {
+			_ = runtime.emit(debugger.Event{Type: debugger.EventError, Message: "final memory snapshot: " + snapshotErr.Error()})
+		}
+		runtime.finishing.Store(true)
+		if _, err := runtime.gdb.CheckedSend("exec-continue"); err != nil {
+			return debugger.Event{}, fmt.Errorf("continue after final snapshot: %w", err)
+		}
+		return debugger.Event{}, nil
+	}
+
+	runtime.lastFile = file
+	memory, err := runtime.snapshot(file, threadID, false)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "snapshot failed: %v\n", err)
-		memory = nil
-
-		// TODO eu deveria retornar um erro aqui ou bola pra frente?
+		_ = runtime.emit(debugger.Event{Type: debugger.EventError, Message: "memory snapshot: " + err.Error()})
+		memory = runtime.emptySnapshot()
+	} else {
+		runtime.lastSnapshot = memory
 	}
 
 	return debugger.Event{
