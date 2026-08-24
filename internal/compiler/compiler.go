@@ -9,12 +9,9 @@ import (
 )
 
 const (
-	DefaultSourceName = "main.c"
-	DefaultBinaryName = "program"
-
-	// Precompiled into the sandbox image. Linker wrapping routes allocations
-	// through the heap tracker.
-	heapTrackerObject = "/opt/tracker/heap_tracker.o"
+	DefaultSourceName  = "main.c"
+	DefaultBinaryName  = "program"
+	heapTrackerObjPath = "/opt/tracker/heap_tracker.o"
 )
 
 type Sandbox interface {
@@ -72,7 +69,7 @@ func (c *Compiler) Compile(ctx context.Context, source string) (*CompileResult, 
 	result, err := c.sandbox.Exec(ctx, sandbox.ExecOptions{
 		Cmd: []string{
 			"gcc", "-g", "-O0", "-fno-omit-frame-pointer", "-Wall", "-Wextra",
-			sourcePath, heapTrackerObject,
+			sourcePath, heapTrackerObjPath,
 			"-Wl,--wrap=malloc", "-Wl,--wrap=calloc", "-Wl,--wrap=realloc", "-Wl,--wrap=free",
 			"-o", binaryPath,
 		},

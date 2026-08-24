@@ -32,3 +32,10 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# Python dentro do GDB
+__pycache__/
+
+/server
+/snapshot-dump
+/testdata

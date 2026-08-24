@@ -14,6 +14,7 @@ check:
 	test -z "$$(gofmt -l .)"
 	go vet ./...
 	go test -race ./...
+	cd gdb/python && python3 -m unittest discover -s tests
 
 sandbox-image:
 	docker build -t tcc-sandbox:dev .

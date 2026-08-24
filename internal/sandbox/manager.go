@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -18,6 +19,8 @@ type Manager struct {
 	mu        sync.Mutex
 	sandboxes map[string]struct{}
 }
+
+var invalidContainerNameChars = regexp.MustCompile(`[^a-zA-Z0-9_.-]+`)
 
 // NewManager validates the config and opens a Docker client.
 func NewManager(cfg Config) (*Manager, error) {

@@ -10,8 +10,8 @@ import (
 	"github.com/coder/websocket"
 
 	"tcc-server/internal/compiler"
-	"tcc-server/internal/debugadapter"
-	"tcc-server/internal/debugger"
+	"tcc-server/internal/debug"
+	debugclient "tcc-server/internal/debug/client"
 	"tcc-server/internal/sandbox"
 )
 
@@ -34,16 +34,16 @@ type Session struct {
 	cancel context.CancelFunc
 
 	sandbox *sandbox.Sandbox
-	debug   debugger.Debugger
+	debug   debug.Debugger
 
 	compiledBinaryPath string
 	compiler           codeCompiler
-	startDebugger      func(context.Context) (debugger.Debugger, error)
+	startDebugger      func(context.Context, string) (debug.Debugger, error)
 
 	readWG sync.WaitGroup
 
 	inCh         chan incomingMessage
-	debugUpdates <-chan debugger.Update
+	debugUpdates <-chan debug.Update
 	writeMessage func(context.Context, OutMessage) error
 }
 
@@ -73,8 +73,8 @@ func (session *Session) Run(ctx context.Context, sandboxManager *sandbox.Manager
 	}
 	session.sandbox = sb
 	session.compiler = compiler.New(sb)
-	session.startDebugger = func(ctx context.Context) (debugger.Debugger, error) {
-		return debugadapter.Start(ctx, sb)
+	session.startDebugger = func(ctx context.Context, binaryPath string) (debug.Debugger, error) {
+		return debugclient.Launch(ctx, sb, binaryPath)
 	}
 
 	session.readWG.Add(1)
@@ -156,13 +156,13 @@ func (session *Session) handle(ctx context.Context, msg InMessage) {
 	case MsgStartDebug:
 		session.startDebug(ctx)
 	case MsgDebugNext:
-		session.step(debugger.StepOver)
+		session.step(debug.StepOver)
 	case MsgDebugStepInto:
-		session.step(debugger.StepInto)
+		session.step(debug.StepInto)
 	case MsgDebugStepOut:
-		session.step(debugger.StepOut)
+		session.step(debug.StepOut)
 	case MsgDebugContinue:
-		session.step(debugger.StepCont)
+		session.step(debug.StepCont)
 	case MsgDebugInput:
 		session.debugInput(msg)
 	case MsgStopDebug:
@@ -241,7 +241,7 @@ func (session *Session) startDebug(ctx context.Context) {
 	}
 
 	session.stopDebugger()
-	client, err := session.startDebugger(ctx)
+	client, err := session.startDebugger(ctx, session.compiledBinaryPath)
 	if err != nil {
 		log.Printf("start debug runtime for session %s: %v", session.sessionID, err)
 		session.sendError("debug", "start debug runtime failed")
@@ -251,14 +251,9 @@ func (session *Session) startDebug(ctx context.Context) {
 	session.debug = client
 	session.debugUpdates = client.Updates()
 
-	if err := client.Start(session.compiledBinaryPath); err != nil {
-		log.Printf("start debug program for session %s: %v", session.sessionID, err)
-		session.stopDebugger()
-		session.sendError("debug", "start debug failed")
-	}
 }
 
-func (session *Session) step(kind debugger.StepKind) {
+func (session *Session) step(kind debug.StepKind) {
 	if session.debug == nil {
 		session.sendError("debug", "debugger is not running")
 		return
@@ -286,12 +281,6 @@ func (session *Session) debugInput(msg InMessage) {
 }
 
 func (session *Session) stopDebug() {
-	if session.debug == nil {
-		return
-	}
-	if err := session.debug.Stop(); err != nil {
-		log.Printf("stop debug program for session %s: %v", session.sessionID, err)
-	}
 	session.stopDebugger()
 }
 
@@ -305,13 +294,13 @@ func (session *Session) stopDebugger() {
 	}
 }
 
-func (session *Session) sendDebuggerEvent(event debugger.Event) {
+func (session *Session) sendDebuggerEvent(event debug.Event) {
 	switch event.Type {
-	case debugger.EventStarted:
+	case debug.EventStarted:
 		session.send(OutMessage{Type: EventDebugStarted, Payload: struct{}{}})
-	case debugger.EventRunning:
+	case debug.EventRunning:
 		session.send(OutMessage{Type: EventDebugRunning, Payload: struct{}{}})
-	case debugger.EventPaused:
+	case debug.EventPaused:
 		session.send(OutMessage{
 			Type: EventDebugPaused,
 			Payload: DebugPausedPayload{
@@ -322,7 +311,7 @@ func (session *Session) sendDebuggerEvent(event debugger.Event) {
 				Memory:   event.Memory,
 			},
 		})
-	case debugger.EventExited:
+	case debug.EventExited:
 		session.send(OutMessage{
 			Type: EventDebugExited,
 			Payload: DebugExitedPayload{
@@ -331,9 +320,9 @@ func (session *Session) sendDebuggerEvent(event debugger.Event) {
 				Memory:   event.Memory,
 			},
 		})
-	case debugger.EventOutput:
+	case debug.EventOutput:
 		session.send(OutMessage{Type: EventDebugOutput, Payload: DebugOutputPayload{Output: event.Output}})
-	case debugger.EventError:
+	case debug.EventError:
 		session.sendError("debug", event.Message)
 	default:
 		log.Printf("ignore debug runtime event %q for session %s", event.Type, session.sessionID)

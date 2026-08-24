@@ -19,10 +19,7 @@ func main() {
 
 	log.SetFlags(log.Ltime)
 
-	handlerConfig, err := api.ConfigFromEnv()
-	if err != nil {
-		log.Fatalf("load server config: %v", err)
-	}
+	handlerConfig := api.DefaultConfig()
 
 	sandboxManager, err := sandbox.NewManager(sandbox.DefaultConfig())
 	if err != nil {

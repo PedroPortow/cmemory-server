@@ -1,0 +1,10 @@
+.git
+bin
+docs
+examples
+testdata
+__pycache__
+*.test
+.DS_Store
+/server
+/snapshot-dump
