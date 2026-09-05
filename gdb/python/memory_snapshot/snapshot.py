@@ -15,6 +15,8 @@ from .models import (
 
 logger = logging.getLogger(__name__)
 
+# ler array no heap
+
 MALLOC: Final = 1
 CALLOC: Final = 2
 FREE: Final = 4
@@ -108,10 +110,13 @@ def _attach_heap_contents(  # zimmerman e keller
         address, pointee_size = target
 
         block = active_by_address.get(address)
-        if block is None or "content" in block or block["size"] != pointee_size:
+        if block is None or "content" in block or pointee_size <= 0:
             continue
 
-        content = gdb_reader.describe_pointer_content(root)
+        count = block["size"] // pointee_size
+        content = gdb_reader.describe_pointer_content(root, count)
+
+        logger.debug(content)
         if content is not None:
             block["content"] = content
 

@@ -89,7 +89,7 @@ def _describe_value(name: str, value: gdb.Value) -> Variable:
     entry: Variable = {
         "name": name,
         "type": str(value.type),
-        "value": _format_value(value),
+        "value": str(value),
     }
 
     address = _get_address(value)
@@ -236,15 +236,6 @@ def _named_fields(value_type: gdb.Type) -> list[gdb.Field]:
     ]
 
 
-def _format_value(value: gdb.Value) -> str:
-    try:
-        return str(value)
-    except gdb.MemoryError as err:
-        return f"<{err}>"
-    except gdb.error as err:
-        return f"<{err}>"
-
-
 def _get_address(value: gdb.Value) -> int | None:
     try:
         address = value.address  # Bitfields e registradores não têm endereço.
@@ -332,11 +323,19 @@ def pointer_target(root: PointerRoot) -> tuple[str, int] | None:
     return hex(address), size
 
 
-def describe_pointer_content(root: PointerRoot) -> Variable | None:
+# count pra pegar array
+def describe_pointer_content(root: PointerRoot, count: int = 1) -> Variable | None:
     name, pointer = root
 
     try:
-        return _describe_value(f"*{name}", pointer.dereference())
+        if count <= 1:
+            return _describe_value(f"*{name}", pointer.dereference())
+
+        type = pointer.type.strip_typedefs().target()
+        array = pointer.cast(type.array(count - 1).pointer()).dereference()
+
+        return _describe_value(f"{name}[]", array)
+
     except (gdb.MemoryError, gdb.error):
         return None
 
