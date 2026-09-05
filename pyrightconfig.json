@@ -1,0 +1,7 @@
+{
+  "include": ["gdb/python/memory_snapshot", "gdb/python/bootstrap.py"],
+  "extraPaths": ["gdb/python"],
+  "pythonVersion": "3.12",
+  "typeCheckingMode": "strict",
+  "reportMissingModuleSource": "none"
+}

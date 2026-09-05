@@ -70,7 +70,7 @@ func (c *Compiler) Compile(ctx context.Context, source string) (*CompileResult, 
 		Cmd: []string{
 			"gcc", "-g", "-O0", "-fno-omit-frame-pointer", "-Wall", "-Wextra",
 			sourcePath, heapTrackerObjPath,
-			"-Wl,--wrap=malloc", "-Wl,--wrap=calloc", "-Wl,--wrap=realloc", "-Wl,--wrap=free",
+			"-Wl,--wrap=malloc", "-Wl,--wrap=calloc", "-Wl,--wrap=free",
 			"-o", binaryPath,
 		},
 		WorkingDir: c.workdir,

@@ -1,0 +1,47 @@
+"""Shared structural types for the memory snapshot pipeline."""
+
+from __future__ import annotations
+
+from typing import Literal, NotRequired, TypeAlias, TypedDict
+
+HeapStatus: TypeAlias = Literal["allocated", "freed"]
+HeapOrigin: TypeAlias = Literal["malloc", "calloc"]
+
+
+class Variable(TypedDict):
+    name: str
+    type: str
+    value: str
+    address: NotRequired[str]
+    size: NotRequired[int]
+
+    fields: NotRequired[list[Variable]]
+
+
+class Frame(TypedDict):
+    function: str
+    file: str
+    line: int
+    args: list[Variable]
+    locals: list[Variable]
+
+
+class HeapEvent(TypedDict):
+    kind: int
+    ptr: str
+    size: int
+
+
+class HeapBlock(TypedDict):
+    id: str
+    address: str
+    size: int
+    status: HeapStatus
+    origin: HeapOrigin
+    content: NotRequired[Variable]
+
+
+class MemorySnapshot(TypedDict):
+    frames: list[Frame]
+    globals: list[Variable]
+    heap: list[HeapBlock]

@@ -68,62 +68,17 @@ const (
 type HeapOrigin string
 
 const (
-	HeapOriginMalloc  HeapOrigin = "malloc"
-	HeapOriginCalloc  HeapOrigin = "calloc"
-	HeapOriginRealloc HeapOrigin = "realloc"
+	HeapOriginMalloc HeapOrigin = "malloc"
+	HeapOriginCalloc HeapOrigin = "calloc"
 )
-
-type HeapCell struct {
-	Label  string `json:"label"`
-	Offset uint64 `json:"offset"`
-	Type   string `json:"type,omitempty"`
-	Value  string `json:"value"`
-}
 
 type HeapBlock struct {
-	Address   string     `json:"address"`
-	Size      uint64     `json:"size"`
-	Status    HeapStatus `json:"status"`
-	Origin    HeapOrigin `json:"origin,omitempty"`
-	Type      string     `json:"type,omitempty"`
-	Count     uint64     `json:"count,omitempty"`
-	Cells     []HeapCell `json:"cells,omitempty"`
-	Truncated bool       `json:"truncated,omitempty"`
-}
-
-type PointerTargetKind string
-
-const (
-	PointerTargetStack    PointerTargetKind = "stack"
-	PointerTargetHeap     PointerTargetKind = "heap"
-	PointerTargetGlobal   PointerTargetKind = "global"
-	PointerTargetNull     PointerTargetKind = "null"
-	PointerTargetDangling PointerTargetKind = "dangling"
-	PointerTargetUnknown  PointerTargetKind = "unknown"
-)
-
-type PointerReference struct {
-	Source        string            `json:"source"`
-	SourceType    string            `json:"sourceType,omitempty"`
-	SourceAddress string            `json:"sourceAddress"`
-	TargetAddress string            `json:"targetAddress"`
-	TargetKind    PointerTargetKind `json:"targetKind"`
-	TargetLabel   string            `json:"targetLabel,omitempty"`
-}
-
-type MemoryIssueKind string
-
-const (
-	MemoryIssueLeak            MemoryIssueKind = "leak"
-	MemoryIssueDanglingPointer MemoryIssueKind = "dangling_pointer"
-	MemoryIssueDoubleFree      MemoryIssueKind = "double_free"
-	MemoryIssueInvalidFree     MemoryIssueKind = "invalid_free"
-)
-
-type MemoryIssue struct {
-	Kind    MemoryIssueKind `json:"kind"`
-	Address string          `json:"address"`
-	Message string          `json:"message"`
+	ID      string     `json:"id"`
+	Address string     `json:"address"`
+	Size    uint64     `json:"size"`
+	Status  HeapStatus `json:"status"`
+	Origin  HeapOrigin `json:"origin,omitempty"`
+	Content *Variable  `json:"content,omitempty"`
 }
 
 type Frame struct {
@@ -135,11 +90,9 @@ type Frame struct {
 }
 
 type MemorySnapshot struct {
-	ID        string             `json:"id"`
-	Frames    []Frame            `json:"frames"`
-	Globals   []Variable         `json:"globals"`
-	Heap      []HeapBlock        `json:"heap"`
-	Pointers  []PointerReference `json:"pointers"`
-	Issues    []MemoryIssue      `json:"issues"`
-	CreatedAt int64              `json:"createdAt"`
+	ID        string      `json:"id"`
+	Frames    []Frame     `json:"frames"`
+	Globals   []Variable  `json:"globals"`
+	Heap      []HeapBlock `json:"heap"`
+	CreatedAt int64       `json:"createdAt"`
 }

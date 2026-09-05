@@ -1,36 +1,37 @@
+from __future__ import annotations
+
 import json
 import traceback
+from collections.abc import Sequence
 
 import gdb
 
-from . import snapshot
+from .snapshot import SnapshotBuilder
 
-# gc não leve minha instancia
-_command = None
+_command: SnapshotCommand | None = None
 
 
 class SnapshotCommand(gdb.MICommand):
-    def __init__(self):
-        super().__init__(
-            "-memory-snapshot"
-        )  # REGISTRA NO GDB/MI O COMANDO -MEMORY-SNAPSHOT
+    def __init__(self) -> None:
+        super().__init__("-memory-snapshot")
+        self._snapshot_builder = SnapshotBuilder()
 
-    def invoke(self, argv):
-        if len(argv) > 1 or (argv and argv[0] != "--final"):
-            raise gdb.GdbError("memory-snapshot: argumento inesperado %r" % argv)
-        is_final = bool(argv)
+    def invoke(self, arguments: Sequence[str]) -> dict[str, object]:
+        if len(arguments) > 1 or (arguments and arguments[0] != "--final"):
+            raise gdb.GdbError(f"memory-snapshot: argumento inesperado {arguments!r}")
+        is_final = bool(arguments)
 
         try:
-            payload = snapshot.build(is_final)
+            payload = self._snapshot_builder.build(is_final)
         except Exception as err:
-            # O traceback vai junto!!
+            # Inclui o traceback para o worker registrar a causa original.
             raise gdb.GdbError(
-                "memory-snapshot falhou: %s\n%s" % (err, traceback.format_exc())
+                f"memory-snapshot falhou: {err}\n{traceback.format_exc()}"
             )
 
         return {"json": json.dumps(payload, separators=(",", ":"))}
 
 
-def register():
+def register() -> None:
     global _command
-    _command = SnapshotCommand()  # cria e mantém viva a instância global do comando MI
+    _command = SnapshotCommand()

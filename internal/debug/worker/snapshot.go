@@ -31,9 +31,6 @@ func (runtime *Runtime) snapshot(final bool) (*debug.MemorySnapshot, error) {
 		return nil, fmt.Errorf("decode memory-snapshot: %w", err)
 	}
 
-	if currentSnapshot.Issues == nil {
-		currentSnapshot.Issues = []debug.MemoryIssue{}
-	}
 	runtime.snapshotSeq++
 	currentSnapshot.ID = fmt.Sprintf("snap-%d", runtime.snapshotSeq)
 	currentSnapshot.CreatedAt = time.Now().UnixMilli()
@@ -52,8 +49,8 @@ func (runtime *Runtime) bestExitSnapshot() *debug.MemorySnapshot {
 	last := runtime.lastSnapshot
 	return &debug.MemorySnapshot{
 		ID: fmt.Sprintf("snap-%d", runtime.snapshotSeq), Frames: last.Frames,
-		Globals: last.Globals, Heap: last.Heap, Pointers: last.Pointers,
-		Issues: last.Issues, CreatedAt: time.Now().UnixMilli(),
+		Globals: last.Globals, Heap: last.Heap,
+		CreatedAt: time.Now().UnixMilli(),
 	}
 }
 
@@ -65,7 +62,7 @@ func (runtime *Runtime) emptySnapshot() *debug.MemorySnapshot {
 func (runtime *Runtime) emptySnapshotWithSequence(sequence int64) *debug.MemorySnapshot {
 	return &debug.MemorySnapshot{
 		ID: fmt.Sprintf("snap-%d", sequence), Frames: []debug.Frame{}, Globals: []debug.Variable{},
-		Heap: []debug.HeapBlock{}, Pointers: []debug.PointerReference{}, Issues: []debug.MemoryIssue{},
+		Heap:      []debug.HeapBlock{},
 		CreatedAt: time.Now().UnixMilli(),
 	}
 }
