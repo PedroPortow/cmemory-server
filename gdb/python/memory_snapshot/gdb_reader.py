@@ -340,6 +340,43 @@ def describe_pointer_content(root: PointerRoot, count: int = 1) -> Variable | No
         return None
 
 
+def _value_pointer_roots(name: str, value: gdb.Value) -> list[PointerRoot]:
+    # coleta ponteiros em structs e arrays por v
+    code = _type_code(value.type)
+
+    if code == gdb.TYPE_CODE_PTR:
+        return [(name, value)]
+
+    roots: list[PointerRoot] = []
+    if code == gdb.TYPE_CODE_STRUCT:
+        for field in _named_fields(value.type):
+            if field.name is None or _is_bitfield(field):
+                continue
+
+            try:
+                child = value[field.name]
+            except (gdb.error, KeyError):
+                continue
+
+            roots.extend(_value_pointer_roots(f"{name}.{field.name}", child))
+
+    elif code == gdb.TYPE_CODE_ARRAY:
+        try:
+            lower, upper = value.type.strip_typedefs().range()
+        except (gdb.error, RuntimeError, TypeError):
+            return roots
+
+        for index in range(lower, upper + 1):
+            try:
+                child = value[index]
+            except (gdb.error, IndexError):
+                continue
+
+            roots.extend(_value_pointer_roots(f"{name}[{index}]", child))
+
+    return roots
+
+
 def _frame_pointer_roots(frame: gdb.Frame) -> list[PointerRoot]:
     roots: list[PointerRoot] = []
     seen: set[str] = set()
@@ -359,8 +396,7 @@ def _frame_pointer_roots(frame: gdb.Frame) -> list[PointerRoot]:
             except gdb.error:
                 continue
 
-            if _type_code(value.type) == gdb.TYPE_CODE_PTR:
-                roots.append((symbol.name, value))
+            roots.extend(_value_pointer_roots(symbol.name, value))
 
         if block.function is not None:
             break
@@ -385,8 +421,7 @@ def _global_pointer_roots(symtab: gdb.Symtab) -> list[PointerRoot]:
             except gdb.error:
                 continue
 
-            if _type_code(value.type) == gdb.TYPE_CODE_PTR:
-                roots.append((symbol.name, value))
+            roots.extend(_value_pointer_roots(symbol.name, value))
 
     roots.sort(key=lambda root: root[0])
     return roots
