@@ -12,10 +12,11 @@ import (
 )
 
 type ExecOptions struct {
-	Cmd        []string
-	WorkingDir string
-	Env        []string
-	Stdin      []byte
+	MaxOutputBytes int
+	Stdin          []byte
+	Cmd            []string
+	WorkingDir     string
+	Env            []string
 }
 
 type ExecResult struct {
@@ -29,8 +30,8 @@ func (s *Sandbox) Exec(ctx context.Context, opts ExecOptions) (*ExecResult, erro
 		Cmd:          opts.Cmd,
 		WorkingDir:   opts.WorkingDir,
 		Env:          opts.Env,
-		AttachStdin:  len(opts.Stdin) > 0,
 		AttachStdout: true,
+		AttachStdin:  true,
 		AttachStderr: true,
 		Tty:          false,
 	})
@@ -58,12 +59,16 @@ func (s *Sandbox) Exec(ctx context.Context, opts ExecOptions) (*ExecResult, erro
 		if _, err := execConn.Conn.Write(opts.Stdin); err != nil {
 			return nil, fmt.Errorf("write exec stdin: %w", err)
 		}
-		if err := execConn.CloseWrite(); err != nil {
-			return nil, fmt.Errorf("close exec stdin: %w", err)
-		}
+	}
+	if err := execConn.CloseWrite(); err != nil {
+		return nil, fmt.Errorf("close exec stdin: %w", err)
 	}
 
-	var stdout, stderr bytes.Buffer
+	limit := opts.MaxOutputBytes
+	if limit <= 0 {
+		limit = 64 << 10
+	}
+	stdout, stderr := limitedBuffer{limit: limit}, limitedBuffer{limit: 64 << 10}
 	if _, err := stdcopy.StdCopy(&stdout, &stderr, execConn.Reader); err != nil && !errors.Is(err, io.EOF) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -84,4 +89,19 @@ func (s *Sandbox) Exec(ctx context.Context, opts ExecOptions) (*ExecResult, erro
 		Stdout:   stdout.String(),
 		Stderr:   stderr.String(),
 	}, nil
+}
+
+// Keep diagnostics bounded while continuing to drain Docker's output stream.
+type limitedBuffer struct {
+	bytes.Buffer
+	limit int
+}
+
+func (b *limitedBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	remaining := b.limit - b.Len()
+	if remaining > 0 {
+		_, _ = b.Buffer.Write(p[:min(n, remaining)])
+	}
+	return n, nil
 }

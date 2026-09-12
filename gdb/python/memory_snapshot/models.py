@@ -41,7 +41,12 @@ class HeapBlock(TypedDict):
     content: NotRequired[Variable]
 
 
-class MemorySnapshot(TypedDict):
+class SnapshotBody(TypedDict):
     frames: list[Frame]
     globals: list[Variable]
     heap: list[HeapBlock]
+
+
+class MemorySnapshot(SnapshotBody):
+    id: str
+    createdAt: int

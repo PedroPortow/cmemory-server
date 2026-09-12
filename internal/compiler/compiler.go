@@ -16,7 +16,7 @@ const (
 
 type Sandbox interface {
 	Exec(ctx context.Context, opts sandbox.ExecOptions) (*sandbox.ExecResult, error)
-	WriteFile(ctx context.Context, filePath string, data []byte, mode int64) error
+	WriteFile(ctx context.Context, filePath string, data []byte) error
 }
 
 type Compiler struct {
@@ -51,18 +51,7 @@ func (c *Compiler) Compile(ctx context.Context, source string) (*CompileResult, 
 	sourcePath := path.Join(c.workdir, DefaultSourceName)
 	binaryPath := path.Join(c.workdir, DefaultBinaryName)
 
-	cleanResult, err := c.sandbox.Exec(ctx, sandbox.ExecOptions{
-		Cmd:        []string{"rm", "-f", sourcePath, binaryPath},
-		WorkingDir: c.workdir,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("clean previous build: %w", err)
-	}
-	if cleanResult.ExitCode != 0 {
-		return nil, fmt.Errorf("clean previous build: %s", cleanResult.Stderr)
-	}
-
-	if err := c.sandbox.WriteFile(ctx, sourcePath, []byte(source), sandbox.DefaultFileMode); err != nil {
+	if err := c.sandbox.WriteFile(ctx, sourcePath, []byte(source)); err != nil {
 		return nil, fmt.Errorf("write source: %w", err)
 	}
 

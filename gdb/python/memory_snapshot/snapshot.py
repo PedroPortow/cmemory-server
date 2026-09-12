@@ -11,7 +11,7 @@ from .models import (
     HeapBlock,
     HeapEvent,
     HeapOrigin,
-    MemorySnapshot,
+    SnapshotBody,
 )
 
 logger = logging.getLogger(__name__)
@@ -33,7 +33,7 @@ class SnapshotBuilder:
         self._last_frames: list[Frame] = []
         self._symtab: gdb_reader.SymbolTable | None = None
 
-    def build(self, is_final: bool) -> MemorySnapshot:
+    def build(self, is_final: bool) -> SnapshotBody:
         frames, current_symtab = gdb_reader.user_frames()
 
         if frames:

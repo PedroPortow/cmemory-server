@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"log"
+	"net"
 	"net/http"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"tcc-server/internal/api"
+	"tcc-server/internal/execution"
 	"tcc-server/internal/sandbox"
 )
 
@@ -26,13 +28,15 @@ func main() {
 		log.Fatalf("create sandbox manager: %v", err)
 	}
 
-	wsHandler := api.NewWebsocketHandler(ctx, sandboxManager, handlerConfig)
-	router := api.NewRouter(wsHandler)
+	router := api.NewRouter(execution.NewRunner(sandboxManager), handlerConfig)
 
 	server := &http.Server{
 		Addr:              ":8080",
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      45 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 
 	go func() {
@@ -45,12 +49,6 @@ func main() {
 
 	<-ctx.Done()
 	log.Print("shutting down server")
-
-	sessionCtx, cancelSessions := context.WithTimeout(context.Background(), 10*time.Second)
-	if err := wsHandler.Shutdown(sessionCtx); err != nil { // shuts down ws
-		log.Printf("shutdown websocket sessions: %v", err)
-	}
-	cancelSessions()
 
 	httpCtx, cancelHTTP := context.WithTimeout(context.Background(), 10*time.Second)
 	if err := server.Shutdown(httpCtx); err != nil { // shuts down http server

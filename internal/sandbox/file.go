@@ -1,65 +1,42 @@
 package sandbox
 
 import (
-	"archive/tar"
-	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"path"
-
-	"github.com/docker/docker/api/types/container"
+	"strconv"
 )
 
-// DefaultFileMode lets the owner write and everyone read.
-const DefaultFileMode int64 = 0644
-
-// WriteFile writes a file to the sandbox container.
-func (s *Sandbox) WriteFile(ctx context.Context, filePath string, data []byte, mode int64) error {
-	if filePath == "" {
-		return errors.New("file path is required")
-	}
-	if mode == 0 {
-		mode = DefaultFileMode
-	}
-
-	dir := path.Dir(filePath)
-	name := path.Base(filePath)
-	if dir == "." || dir == "/" || name == "." || name == "/" {
-		return fmt.Errorf("invalid file path %q", filePath)
-	}
-
-	archive, err := newFileTarReader(name, data, mode)
+func (s *Sandbox) WriteFile(ctx context.Context, filePath string, data []byte) error {
+	result, err := s.Exec(ctx, ExecOptions{
+		Cmd:   []string{"sh", "-c", "cat > \"$1\"", "sh", filePath},
+		Stdin: data,
+	})
 	if err != nil {
 		return err
 	}
-
-	if err := s.manager.client.CopyToContainer(ctx, s.container, dir, archive, container.CopyToContainerOptions{}); err != nil {
-		return fmt.Errorf("copy file to container: %w", err)
+	if result.ExitCode != 0 {
+		return fmt.Errorf("write container file: %s", result.Stderr)
 	}
-
 	return nil
 }
 
-func newFileTarReader(name string, data []byte, mode int64) (*bytes.Reader, error) {
-	var archive bytes.Buffer
-	tw := tar.NewWriter(&archive)
+func (s *Sandbox) ReadFile(ctx context.Context, filePath string, maxBytes int) ([]byte, error) {
+	result, err := s.Exec(ctx, ExecOptions{
+		Cmd:            []string{"head", "-c", strconv.Itoa(maxBytes + 1), "--", filePath},
+		MaxOutputBytes: maxBytes + 1,
+	})
 
-	if err := tw.WriteHeader(&tar.Header{
-		Name: name,
-		Mode: mode,
-		Size: int64(len(data)),
-	}); err != nil {
-		return nil, fmt.Errorf("write tar header: %w", err)
+	if err != nil {
+		return nil, err
 	}
 
-	if _, err := tw.Write(data); err != nil {
-		return nil, fmt.Errorf("write tar content: %w", err)
+	if result.ExitCode != 0 {
+		return nil, fmt.Errorf("read container file: %s", result.Stderr)
 	}
 
-	if err := tw.Close(); err != nil {
-		return nil, fmt.Errorf("close tar writer: %w", err)
+	if len(result.Stdout) > maxBytes {
+		return nil, fmt.Errorf("container file exceeds %d bytes", maxBytes)
 	}
 
-	return bytes.NewReader(archive.Bytes()), nil
+	return []byte(result.Stdout), nil
 }

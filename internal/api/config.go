@@ -1,30 +1,13 @@
 package api
 
-import (
-	"time"
-)
-
-const (
-	defaultMaxSessions        = 8
-	defaultMaxMessageBytes    = 1 << 20
-	defaultMaxSessionDuration = 30 * time.Minute
-	defaultIdleTimeout        = 5 * time.Minute
-)
-
 type Config struct {
-	AllowedOrigins     []string
-	MaxSessions        int
-	MaxMessageBytes    int64
-	MaxSessionDuration time.Duration
-	IdleTimeout        time.Duration
+	AllowedOrigins []string
+	MaxConcurrent  int
 }
 
 func DefaultConfig() Config {
 	return Config{
-		AllowedOrigins:     []string{"localhost:5173", "127.0.0.1:5173"},
-		MaxSessions:        defaultMaxSessions,
-		MaxMessageBytes:    defaultMaxMessageBytes,
-		MaxSessionDuration: defaultMaxSessionDuration,
-		IdleTimeout:        defaultIdleTimeout,
+		AllowedOrigins: []string{"http://localhost:5173", "http://127.0.0.1:5173"},
+		MaxConcurrent:  8,
 	}
 }

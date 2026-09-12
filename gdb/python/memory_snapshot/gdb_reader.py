@@ -6,7 +6,7 @@ import gdb
 
 from .models import Frame, HeapEvent, Variable
 
-TRACKER_SOURCE: Final = "/opt/tracker/heap_tracker.c"
+TRACKER_SRC: Final = "/opt/tracker/heap_tracker.c"
 SymbolTable: TypeAlias = gdb.Symtab
 PointerRoot: TypeAlias = tuple[str, gdb.Value]
 
@@ -22,7 +22,7 @@ def user_frames() -> tuple[list[Frame], gdb.Symtab | None]:
         symtab_line = frame.find_sal()
         symtab = symtab_line.symtab
 
-        if symtab is not None and symtab.fullname() != TRACKER_SOURCE:
+        if symtab is not None and symtab.fullname() != TRACKER_SRC:
             args, locals_ = _frame_variables(frame)
 
             if current_symtab is None:
@@ -217,14 +217,6 @@ def _array_indices(value_type: gdb.Type) -> range:
     return range(lower, min(upper + 1, lower + MAX_CELLS))
 
 
-def _array_length(value_type: gdb.Type) -> int:
-    try:
-        lower, upper = value_type.strip_typedefs().range()
-    except (gdb.error, RuntimeError, TypeError):
-        return 0
-    return max(upper - lower + 1, 0)
-
-
 def _named_fields(value_type: gdb.Type) -> list[gdb.Field]:
     try:
         fields = value_type.strip_typedefs().fields()
@@ -286,7 +278,7 @@ def pointer_roots(symtab: gdb.Symtab | None) -> list[PointerRoot]:
         symtab_line = frame.find_sal()
         frame_symtab = symtab_line.symtab
 
-        if frame_symtab is not None and frame_symtab.fullname() != TRACKER_SOURCE:
+        if frame_symtab is not None and frame_symtab.fullname() != TRACKER_SRC:
             roots.extend(_frame_pointer_roots(frame))
 
         frame = frame.older()

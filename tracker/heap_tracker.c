@@ -63,8 +63,7 @@ __attribute__((noinline)) void __heap_tracker_finalize(void) {
 }
 
 // roda antes da main: registra o finalizador no atexit e tira o buffer do
-// stdout. o programa roda num pty, entao a libc usaria buffer de linha e um
-// printf sem \n so apareceria no fim. sem buffer o console acompanha cada passo.
+// stdout. A saída vai para um arquivo e precisa estar visível em cada passo.
 __attribute__((constructor)) static void install_heap_tracker(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
   atexit(__heap_tracker_finalize);

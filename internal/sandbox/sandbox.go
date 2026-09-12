@@ -48,8 +48,13 @@ func (manager *Manager) Start(ctx context.Context, sessionID string) (*Sandbox, 
 func (manager *Manager) hostConfig() *container.HostConfig {
 	pidsLimit := manager.config.PidsLimit
 	hostConfig := &container.HostConfig{
-		AutoRemove: true,
-		CapDrop:    strslice.StrSlice{"ALL"},
+		AutoRemove:     true,
+		CapDrop:        strslice.StrSlice{"ALL"},
+		ReadonlyRootfs: true,
+		Tmpfs: map[string]string{
+			manager.config.WorkingDir: "rw,exec,nosuid,size=64m,mode=1777",
+			"/tmp":                    "rw,noexec,nosuid,size=8m,mode=1777",
+		},
 		Resources: container.Resources{
 			Memory:    manager.config.MemoryBytes,
 			NanoCPUs:  manager.config.NanoCPUs,

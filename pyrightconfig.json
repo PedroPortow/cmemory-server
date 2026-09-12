@@ -1,7 +1,12 @@
 {
-  "include": ["gdb/python/memory_snapshot", "gdb/python/bootstrap.py"],
-  "extraPaths": ["gdb/python"],
-  "pythonVersion": "3.12",
+  "include": [
+    "gdb/python/memory_snapshot",
+    "gdb/python/trace.py"
+  ],
+  "extraPaths": [
+    "gdb/python"
+  ],
+  "pythonVersion": "3.13",
   "typeCheckingMode": "strict",
   "reportMissingModuleSource": "none"
 }

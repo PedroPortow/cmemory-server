@@ -3,17 +3,6 @@ module tcc-server
 go 1.25.0
 
 require (
-	github.com/coder/websocket v1.8.14
-	github.com/cyrus-and/gdb v0.0.0-20260120112000-c4757ad21baa
-	github.com/go-chi/chi/v5 v5.2.5
-)
-
-require (
-	github.com/creack/pty v1.1.24 // indirect
-	github.com/kr/pty v1.1.8 // indirect
-)
-
-require (
 	github.com/Microsoft/go-winio v0.6.2 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/containerd/errdefs v1.0.0 // indirect
