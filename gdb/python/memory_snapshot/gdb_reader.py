@@ -323,24 +323,39 @@ def pointer_target(root: PointerRoot) -> tuple[str, int] | None:
     return hex(address), size
 
 
-# count pra pegar array
-def describe_pointer_content(root: PointerRoot, count: int = 1) -> Variable | None:
+def _read_array(pointer: gdb.Value, count: int) -> gdb.Value:
+    element_type = pointer.type.strip_typedefs().target()
+    array_type = element_type.array(0, count - 1)
+    array_pointer = pointer.cast(array_type.pointer())
+
+    return array_pointer.dereference()
+
+
+def inspect_heap_content(
+    root: PointerRoot, count: int = 1
+) -> tuple[Variable, list[PointerRoot]] | None:
+    # descreve o objeto apontado e coleta ponteiros para continuar a expansão
+    if count <= 0:
+        return None
+
     name, pointer = root
 
     try:
-        if count <= 1:
-            return _describe_value(f"*{name}", pointer.dereference())
+        if count == 1:
+            content_name = f"*{name}"
+            value = pointer.dereference()
+        else:
+            content_name = f"{name}[]"
+            value = _read_array(pointer, count)
 
-        type = pointer.type.strip_typedefs().target()
-        array = pointer.cast(type.array(count - 1).pointer()).dereference()
-
-        return _describe_value(f"{name}[]", array)
-
+        content = _describe_value(content_name, value)
+        children = _collect_pointers(content_name, value)
+        return content, children
     except (gdb.MemoryError, gdb.error):
         return None
 
 
-def _value_pointer_roots(name: str, value: gdb.Value) -> list[PointerRoot]:
+def _collect_pointers(name: str, value: gdb.Value) -> list[PointerRoot]:
     # coleta ponteiros em structs e arrays por v
     code = _type_code(value.type)
 
@@ -358,7 +373,7 @@ def _value_pointer_roots(name: str, value: gdb.Value) -> list[PointerRoot]:
             except (gdb.error, KeyError):
                 continue
 
-            roots.extend(_value_pointer_roots(f"{name}.{field.name}", child))
+            roots.extend(_collect_pointers(f"{name}.{field.name}", child))
 
     elif code == gdb.TYPE_CODE_ARRAY:
         try:
@@ -372,7 +387,7 @@ def _value_pointer_roots(name: str, value: gdb.Value) -> list[PointerRoot]:
             except (gdb.error, IndexError):
                 continue
 
-            roots.extend(_value_pointer_roots(f"{name}[{index}]", child))
+            roots.extend(_collect_pointers(f"{name}[{index}]", child))
 
     return roots
 
@@ -396,7 +411,7 @@ def _frame_pointer_roots(frame: gdb.Frame) -> list[PointerRoot]:
             except gdb.error:
                 continue
 
-            roots.extend(_value_pointer_roots(symbol.name, value))
+            roots.extend(_collect_pointers(symbol.name, value))
 
         if block.function is not None:
             break
@@ -421,7 +436,7 @@ def _global_pointer_roots(symtab: gdb.Symtab) -> list[PointerRoot]:
             except gdb.error:
                 continue
 
-            roots.extend(_value_pointer_roots(symbol.name, value))
+            roots.extend(_collect_pointers(symbol.name, value))
 
     roots.sort(key=lambda root: root[0])
     return roots

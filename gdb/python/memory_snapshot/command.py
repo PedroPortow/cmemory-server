@@ -24,7 +24,6 @@ class SnapshotCommand(gdb.MICommand):
         try:
             payload = self._snapshot_builder.build(is_final)
         except Exception as err:
-            # Inclui o traceback para o worker registrar a causa original.
             raise gdb.GdbError(
                 f"memory-snapshot falhou: {err}\n{traceback.format_exc()}"
             )

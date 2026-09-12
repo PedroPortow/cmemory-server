@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections import deque
 from collections.abc import Iterable
 from typing import Final
 
@@ -97,28 +98,46 @@ def _replay_heap(events: Iterable[HeapEvent]) -> list[HeapBlock]:
 def _attach_heap_contents(  # zimmerman e keller
     blocks: list[HeapBlock], roots: Iterable[gdb_reader.PointerRoot]
 ) -> None:
-    active_by_address = {
+    allocated_blocks_by_adress = {
         block["address"]: block for block in blocks if block["status"] == "allocated"
     }
 
-    for root in roots:
+    pending = deque(roots)
+    visited_block_ids: set[str] = set()
+
+    while pending:
+        root = pending.popleft()
         target = gdb_reader.pointer_target(root)
 
         if target is None:
+            print(f"target is None: {root}")
             continue
 
         address, pointee_size = target
+        block = allocated_blocks_by_adress.get(address)
 
-        block = active_by_address.get(address)
-        if block is None or "content" in block or pointee_size <= 0:
+        if block is None:
+            continue
+
+        if block["id"] in visited_block_ids:
             continue
 
         count = block["size"] // pointee_size
-        content = gdb_reader.describe_pointer_content(root, count)
+        if count <= 0:  # ? nunca deve acontecer
+            print(f"count <= 0: {count}")
+            continue
 
+        result = gdb_reader.inspect_heap_content(root, count)
+        if result is None:
+            continue
+
+        content, children = result
         logger.debug(content)
-        if content is not None:
-            block["content"] = content
+
+        block["content"] = content
+
+        visited_block_ids.add(block["id"])
+        pending.extend(children)
 
 
 def _is_null(pointer: object) -> bool:
