@@ -6,11 +6,13 @@ from typing import Literal, NotRequired, TypeAlias, TypedDict
 
 HeapStatus: TypeAlias = Literal["allocated", "freed"]
 HeapOrigin: TypeAlias = Literal["malloc", "calloc"]
+VariableKind: TypeAlias = Literal["struct", "array", "pointer", "scalar", "other"]
 
 
 class Variable(TypedDict):
     name: str
     type: str
+    kind: VariableKind
     value: str
     address: NotRequired[str]
     size: NotRequired[int]

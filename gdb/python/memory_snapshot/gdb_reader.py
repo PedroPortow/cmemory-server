@@ -4,7 +4,7 @@ from typing import Final, TypeAlias
 
 import gdb
 
-from .models import Frame, HeapEvent, Variable
+from .models import Frame, HeapEvent, Variable, VariableKind
 
 TRACKER_SRC: Final = "/opt/tracker/heap_tracker.c"
 SymbolTable: TypeAlias = gdb.Symtab
@@ -86,9 +86,11 @@ def _symbol_variable(symbol: gdb.Symbol, frame: gdb.Frame) -> Variable | None:
 
 
 def _describe_value(name: str, value: gdb.Value) -> Variable:
+    code = _type_code(value.type)
     entry: Variable = {
         "name": name,
         "type": str(value.type),
+        "kind": _variable_kind(code),
         "value": str(value),
     }
 
@@ -102,7 +104,6 @@ def _describe_value(name: str, value: gdb.Value) -> Variable:
     if size:
         entry["size"] = size
 
-    code = _type_code(value.type)
     if code == gdb.TYPE_CODE_STRUCT:
         fields = _struct_fields(name, value)
 
@@ -116,6 +117,24 @@ def _describe_value(name: str, value: gdb.Value) -> Variable:
             entry["fields"] = fields
 
     return entry
+
+
+def _variable_kind(code: int | None) -> VariableKind:
+    if code == gdb.TYPE_CODE_STRUCT:
+        return "struct"
+    if code == gdb.TYPE_CODE_ARRAY:
+        return "array"
+    if code == gdb.TYPE_CODE_PTR:
+        return "pointer"
+    if code in (
+        gdb.TYPE_CODE_BOOL,
+        gdb.TYPE_CODE_CHAR,
+        gdb.TYPE_CODE_ENUM,
+        gdb.TYPE_CODE_FLT,
+        gdb.TYPE_CODE_INT,
+    ):
+        return "scalar"
+    return "other"
 
 
 def _struct_fields(name: str, value: gdb.Value) -> list[Variable]:
@@ -163,7 +182,7 @@ def _struct_fields(name: str, value: gdb.Value) -> list[Variable]:
         if not _is_supported_field(child.type):
             continue
 
-        fields.append(_describe_value(name + "." + field_name, child))
+        fields.append(_describe_value(field_name, child))
 
     return fields
 

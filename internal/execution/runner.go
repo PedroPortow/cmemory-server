@@ -14,10 +14,7 @@ import (
 	"tcc-server/internal/sandbox"
 )
 
-const (
-	MaxTraceBytes = 16 << 20
-	RunTimeout    = 35 * time.Second
-)
+const MaxTraceBytes = 16 << 20
 
 type Runner struct {
 	manager *sandbox.Manager
@@ -28,9 +25,6 @@ func NewRunner(manager *sandbox.Manager) *Runner {
 }
 
 func (runner *Runner) Run(ctx context.Context, request Request) (*Trace, error) {
-	ctx, cancel := context.WithTimeout(ctx, RunTimeout)
-	defer cancel()
-
 	sb, err := runner.manager.Start(ctx, rand.Text())
 	if err != nil {
 		return nil, err
@@ -61,7 +55,6 @@ func (runner *Runner) Run(ctx context.Context, request Request) (*Trace, error) 
 
 	result, err := sb.Exec(ctx, sandbox.ExecOptions{
 		Cmd: []string{
-			"timeout", "--signal=KILL", "15s",
 			"gdb", "--quiet", "-nx", "--batch", "-iex", "set auto-load off",
 			"-x", "/opt/gdb-memory-snapshot/trace.py", "--args", compiled.BinaryPath,
 		},
@@ -81,14 +74,11 @@ func (runner *Runner) Run(ctx context.Context, request Request) (*Trace, error) 
 		return nil, fmt.Errorf("decode execution trace: %w", err)
 	}
 
-	if trace.Steps == nil || len(trace.Steps) > 400 || (trace.Status != Finished && trace.Status != RuntimeError && trace.Status != Limit) {
+	if trace.Steps == nil || (trace.Status != Finished && trace.Status != RuntimeError && trace.Status != Limit) {
 		return nil, errors.New("invalid execution trace")
 	}
 
-	if result.ExitCode == 124 || result.ExitCode == 137 {
-		trace.Status = Limit
-		trace.Diagnostics = "Limite de tempo atingido"
-	} else if result.ExitCode != 0 {
+	if result.ExitCode != 0 {
 		trace.Status = RuntimeError
 		trace.Diagnostics = "A captura foi interrompida pelo depurador.\n" + result.Stderr
 	}

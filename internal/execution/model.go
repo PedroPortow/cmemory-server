@@ -27,14 +27,25 @@ type Step struct {
 	Terminal bool            `json:"terminal"`
 }
 
+type VariableKind string
+
+const (
+	VariableKindStruct  VariableKind = "struct"
+	VariableKindArray   VariableKind = "array"
+	VariableKindPointer VariableKind = "pointer"
+	VariableKindScalar  VariableKind = "scalar"
+	VariableKindOther   VariableKind = "other"
+)
+
 // variavel é local, arg ou global
 type Variable struct {
-	Name    string     `json:"name"`
-	Type    string     `json:"type,omitempty"`
-	Value   string     `json:"value,omitempty"`
-	Address string     `json:"address,omitempty"`
-	Size    uint64     `json:"size,omitempty"`
-	Fields  []Variable `json:"fields,omitempty"`
+	Name    string       `json:"name"`
+	Type    string       `json:"type,omitempty"`
+	Kind    VariableKind `json:"kind"`
+	Value   string       `json:"value,omitempty"`
+	Address string       `json:"address,omitempty"`
+	Size    uint64       `json:"size,omitempty"`
+	Fields  []Variable   `json:"fields,omitempty"`
 }
 
 type HeapStatus string

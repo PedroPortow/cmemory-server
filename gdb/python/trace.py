@@ -14,7 +14,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from memory_snapshot.models import MemorySnapshot
 from memory_snapshot.snapshot import SnapshotBuilder
 
-MAX_STEPS = 800
 MAX_OUTPUT_BYTES = 64 << 10  # 64 KB
 MAX_TRACE_BYTES = 16 << 20  # 16 KB
 TRACKER_FINALIZER = "__heap_tracker_finalize"
@@ -47,8 +46,8 @@ class Tracer:
         self.builder = SnapshotBuilder()
 
         self.trace: Trace = {
-            "status": "limit",
-            "diagnostics": "limite de passos",
+            "status": "runtime_error",
+            "diagnostics": "A captura foi interrompida antes de concluir.",
             "steps": [],
         }
 
@@ -116,7 +115,7 @@ class Tracer:
 
             gdb.execute("run < stdin > output 2>&1", to_string=True)
 
-            for _ in range(MAX_STEPS):
+            while True:
                 if self.signal:
                     self.trace["status"] = "runtime_error"
                     self.trace["diagnostics"] = self.signal

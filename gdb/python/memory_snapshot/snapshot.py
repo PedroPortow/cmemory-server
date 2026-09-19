@@ -45,7 +45,7 @@ class SnapshotBuilder:
         file_globals = gdb_reader.program_globals(self._symtab)
         events = gdb_reader.tracker_events()
 
-        heap = _replay_heap(events)
+        heap = initialize_heap(events)
         roots = gdb_reader.pointer_roots(self._symtab)
         _attach_heap_contents(heap, roots)
 
@@ -65,7 +65,7 @@ class SnapshotBuilder:
         }
 
 
-def _replay_heap(events: Iterable[HeapEvent]) -> list[HeapBlock]:
+def initialize_heap(events: Iterable[HeapEvent]) -> list[HeapBlock]:
     blocks: list[HeapBlock] = []
 
     for event_index, event in enumerate(events):

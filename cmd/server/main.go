@@ -35,7 +35,7 @@ func main() {
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      45 * time.Second,
+		WriteTimeout:      0, // TODO MUDAR
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 
