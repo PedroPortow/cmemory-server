@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import sys
 import time
 from pathlib import Path
@@ -15,7 +14,6 @@ from memory_snapshot.models import MemorySnapshot
 from memory_snapshot.snapshot import SnapshotBuilder
 
 MAX_OUTPUT_BYTES = 64 << 10  # 64 KB
-MAX_TRACE_BYTES = 16 << 20  # 16 KB
 TRACKER_FINALIZER = "__heap_tracker_finalize"
 
 GDB_SETTINGS = (
@@ -31,7 +29,7 @@ GDB_SETTINGS = (
 class Step(TypedDict):
     memory: MemorySnapshot | None
     output: str
-    is_last: bool
+    terminal: bool
 
 
 class Trace(TypedDict):
@@ -45,7 +43,7 @@ class Tracer:
     def __init__(self) -> None:
         self.builder = SnapshotBuilder()
 
-        self.trace: Trace = {
+        self.result: Trace = {
             "status": "runtime_error",
             "diagnostics": "A captura foi interrompida antes de concluir.",
             "steps": [],
@@ -55,11 +53,6 @@ class Tracer:
         self.exited = False
         self.final_memory: MemorySnapshot | None = None
 
-    def save(self) -> None:
-        data = json.dumps(self.trace, ensure_ascii=True, separators=(",", ":")).encode()
-        Path("trace.tmp").write_bytes(data)
-        os.replace("trace.tmp", "trace.json")
-
     def memory(self, final: bool = False) -> MemorySnapshot:
         body = self.builder.build(is_final=final)
 
@@ -67,7 +60,7 @@ class Tracer:
             "frames": body["frames"],
             "globals": body["globals"],
             "heap": body["heap"],
-            "id": f"snap-{len(self.trace['steps']) + 1}",
+            "id": f"snap-{len(self.result['steps']) + 1}",
             "createdAt": int(time.time() * 1000),
         }
 
@@ -75,16 +68,15 @@ class Tracer:
         with open("output", "rb") as output:
             raw_output = output.read(MAX_OUTPUT_BYTES + 1)
 
-        self.trace["steps"].append(
+        self.result["steps"].append(
             {
                 "memory": memory,
                 "output": raw_output[:MAX_OUTPUT_BYTES].decode(
                     "utf-8", errors="replace"
                 ),
-                "is_last": is_last,
+                "terminal": is_last,
             }
         )
-        self.save()
 
     def on_stop(self, event: gdb.StopEvent) -> None:
         if isinstance(event, gdb.SignalEvent):
@@ -95,53 +87,56 @@ class Tracer:
         code = getattr(event, "exit_code", None)
 
         if code is not None:
-            self.trace["exitCode"] = code
+            self.result["exitCode"] = code
 
     def run(self) -> None:
-        self.save()
+        try:
+            self._run()
+        finally:
+            with open("trace.json", "w", encoding="utf-8") as output:
+                json.dump(self.result, output, separators=(",", ":"))
+
+    def _run(self) -> None:
         Path("output").touch()
 
-        try:
-            for setting in GDB_SETTINGS:
-                gdb.execute("set " + setting)
+        for setting in GDB_SETTINGS:
+            gdb.execute("set " + setting)
 
-            gdb.execute("skip file /opt/tracker/heap_tracker.c")
+        gdb.execute("skip file /opt/tracker/heap_tracker.c")
 
-            gdb.events.stop.connect(self.on_stop)
-            gdb.events.exited.connect(self.on_exit)
+        gdb.events.stop.connect(self.on_stop)
+        gdb.events.exited.connect(self.on_exit)
 
-            gdb.Breakpoint("main", temporary=True, internal=True)
-            finalizer = gdb.Breakpoint(TRACKER_FINALIZER, internal=True)
+        gdb.Breakpoint("main", temporary=True, internal=True)
+        finalizer = gdb.Breakpoint(TRACKER_FINALIZER, internal=True)
 
-            gdb.execute("run < stdin > output 2>&1", to_string=True)
+        gdb.execute("run < stdin > output 2>&1", to_string=True)
 
-            while True:
-                if self.signal:
-                    self.trace["status"] = "runtime_error"
-                    self.trace["diagnostics"] = self.signal
+        while True:
+            if self.signal:
+                self.result["status"] = "runtime_error"
+                self.result["diagnostics"] = self.signal
 
-                    self.snapshot(self.memory(), is_last=True)
-                    break
+                self.snapshot(self.memory(), is_last=True)
+                break
 
-                if self.exited:
-                    self.trace["status"] = "finished"
-                    self.trace["diagnostics"] = ""
-                    self.snapshot(self.final_memory, is_last=True)
-                    break
+            if self.exited:
+                self.result["status"] = "finished"
+                self.result["diagnostics"] = ""
+                self.snapshot(self.final_memory, is_last=True)
+                break
 
-                frame = gdb.newest_frame()  # se ainda tiver
+            frame = gdb.newest_frame()  # se ainda tiver
 
-                if frame is not None and frame.name() == TRACKER_FINALIZER:
-                    self.final_memory = self.memory(final=True)
-                    finalizer.delete()
-                    gdb.execute("continue", to_string=True)
-                elif is_valid_frame(frame):
-                    self.snapshot(self.memory())
-                    gdb.execute("step", to_string=True)
-                else:
-                    gdb.execute("finish", to_string=True)
-        finally:
-            self.save()
+            if frame is not None and frame.name() == TRACKER_FINALIZER:
+                self.final_memory = self.memory(final=True)
+                finalizer.delete()
+                gdb.execute("continue", to_string=True)
+            elif is_valid_frame(frame):
+                self.snapshot(self.memory())
+                gdb.execute("step", to_string=True)
+            else:
+                gdb.execute("finish", to_string=True)
 
 
 def is_valid_frame(frame: gdb.Frame | None) -> bool:
@@ -152,4 +147,5 @@ def is_valid_frame(frame: gdb.Frame | None) -> bool:
     return symtab.fullname() == str(Path("main.c").resolve())  # avoids weird libc stuff
 
 
-Tracer().run()
+if __name__ == "__main__":
+    Tracer().run()

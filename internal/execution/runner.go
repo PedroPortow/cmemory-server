@@ -74,10 +74,6 @@ func (runner *Runner) Run(ctx context.Context, request Request) (*Trace, error) 
 		return nil, fmt.Errorf("decode execution trace: %w", err)
 	}
 
-	if trace.Steps == nil || (trace.Status != Finished && trace.Status != RuntimeError && trace.Status != Limit) {
-		return nil, errors.New("invalid execution trace")
-	}
-
 	if result.ExitCode != 0 {
 		trace.Status = RuntimeError
 		trace.Diagnostics = "A captura foi interrompida pelo depurador.\n" + result.Stderr
