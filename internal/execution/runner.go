@@ -1,85 +1,76 @@
 package execution
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"path"
+	"os/exec"
 	"time"
-
-	"tcc-server/internal/compiler"
-	"tcc-server/internal/sandbox"
 )
 
 const MaxTraceBytes = 16 << 20
 
-type Runner struct {
-	manager *sandbox.Manager
+type Request struct {
+	Source string `json:"source"`
+	Stdin  string `json:"stdin"`
 }
 
-func NewRunner(manager *sandbox.Manager) *Runner {
-	return &Runner{manager: manager}
+// Run executa o programa num container descartável e devolve o trace.
+// Quem compila, roda e monta o JSON é o trace.py.
+func Run(ctx context.Context, request Request) ([]byte, error) {
+	input, err := json.Marshal(request)
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+
+	defer cancel()
+
+	name := "gdb-sandbox-" + rand.Text()
+	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "-i", "--name", name,
+		"--network", "none", "--memory", "256m", "--cpus", "0.5", "--pids-limit", "64",
+		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
+		"--tmpfs", "/workspace:rw,exec,nosuid,size=64m,mode=1777",
+		"--tmpfs", "/tmp:rw,noexec,nosuid,size=8m,mode=1777",
+		"tcc-sandbox:dev",
+	)
+	// matar o cliente docker não para o container
+	cmd.Cancel = func() error {
+		return exec.Command("docker", "rm", "-f", name).Run()
+	}
+
+	stdout, stderr := &capped{max: MaxTraceBytes + 1}, &capped{max: 64 << 10}
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(input), stdout, stderr
+
+	err = cmd.Run()
+	if stderr.Len() > 0 {
+		log.Printf("%s: %s", name, stderr)
+	}
+	if err != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("docker run: %w", err)
+	}
+	if stdout.Len() > MaxTraceBytes {
+		return nil, errors.New("trace exceeds MaxTraceBytes")
+	}
+
+	return stdout.Bytes(), nil
 }
 
-func (runner *Runner) Run(ctx context.Context, request Request) (*Trace, error) {
-	sb, err := runner.manager.Start(ctx, rand.Text())
-	if err != nil {
-		return nil, err
-	}
+// capped guarda só os primeiros max bytes e descarta o resto sem travar o docker.
+type capped struct {
+	bytes.Buffer
+	max int
+}
 
-	defer func() {
-		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-
-		if err := sb.Close(cleanup); err != nil {
-			log.Printf("remove execution sandbox: %v", err)
-		}
-	}()
-
-	compileCtx, cancelCompile := context.WithTimeout(ctx, 8*time.Second)
-	compiled, err := compiler.New(sb).Compile(compileCtx, request.Source)
-	cancelCompile()
-	if err != nil {
-		var compileErr *compiler.CompileError
-		if errors.As(err, &compileErr) {
-			return &Trace{Status: CompileError, Diagnostics: compileErr.Stderr, Steps: []Step{}}, nil
-		}
-		return nil, err
-	}
-	if err := sb.WriteFile(ctx, path.Join(sb.WorkingDir(), "stdin"), []byte(request.Stdin)); err != nil {
-		return nil, err
-	}
-
-	result, err := sb.Exec(ctx, sandbox.ExecOptions{
-		Cmd: []string{
-			"gdb", "--quiet", "-nx", "--batch", "-iex", "set auto-load off",
-			"-x", "/opt/gdb-memory-snapshot/trace.py", "--args", compiled.BinaryPath,
-		},
-		WorkingDir: sb.WorkingDir(),
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	raw, err := sb.ReadFile(ctx, path.Join(sb.WorkingDir(), "trace.json"), MaxTraceBytes)
-	if err != nil {
-		return nil, fmt.Errorf("read execution trace (gdb exit %d): %w; %s", result.ExitCode, err, result.Stderr)
-	}
-
-	var trace Trace
-	if err := json.Unmarshal(raw, &trace); err != nil {
-		return nil, fmt.Errorf("decode execution trace: %w", err)
-	}
-
-	if result.ExitCode != 0 {
-		trace.Status = RuntimeError
-		trace.Diagnostics = "A captura foi interrompida pelo depurador.\n" + result.Stderr
-	}
-
-	trace.Diagnostics = compiled.Stderr + trace.Diagnostics
-
-	return &trace, nil
+func (c *capped) Write(p []byte) (int, error) {
+	c.Buffer.Write(p[:min(len(p), max(0, c.max-c.Len()))])
+	return len(p), nil
 }

@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 import time
+import traceback
 from pathlib import Path
 from typing import Literal, NotRequired, TypedDict
 
@@ -15,6 +18,22 @@ from memory_snapshot.snapshot import SnapshotBuilder
 
 MAX_OUTPUT_BYTES = 64 << 10  # 64 KB
 TRACKER_FINALIZER = "__heap_tracker_finalize"
+
+GCC = [
+    "gcc",
+    "-g",
+    "-O0",
+    "-fno-omit-frame-pointer",
+    "-Wall",
+    "-Wextra",
+    "/workspace/main.c",
+    "/opt/tracker/heap_tracker.o",
+    "-Wl,--wrap=malloc",
+    "-Wl,--wrap=calloc",
+    "-Wl,--wrap=free",
+    "-o",
+    "/workspace/program",
+]
 
 GDB_SETTINGS = (
     "pagination off",
@@ -33,7 +52,7 @@ class Step(TypedDict):
 
 
 class Trace(TypedDict):
-    status: Literal["finished", "runtime_error", "limit"]
+    status: Literal["finished", "compile_error", "runtime_error", "limit"]
     diagnostics: str
     steps: list[Step]
     exitCode: NotRequired[int]
@@ -89,12 +108,23 @@ class Tracer:
         if code is not None:
             self.result["exitCode"] = code
 
-    def run(self) -> None:
+    def run(self, source: str, stdin: str) -> Trace:
+        Path("main.c").write_text(source, encoding="utf-8")
+        Path("stdin").write_text(stdin, encoding="utf-8")
+
+        gcc = subprocess.run(
+            GCC, capture_output=True, encoding="utf-8", errors="replace"
+        )
+        if gcc.returncode != 0:
+            return {"status": "compile_error", "diagnostics": gcc.stderr, "steps": []}
+
         try:
             self._run()
-        finally:
-            with open("trace.json", "w", encoding="utf-8") as output:
-                json.dump(self.result, output, separators=(",", ":"))
+        except Exception:
+            traceback.print_exc()  # vai pro log do server, o aluno vê a mensagem padrão
+
+        self.result["diagnostics"] = gcc.stderr + self.result["diagnostics"]
+        return self.result
 
     def _run(self) -> None:
         Path("output").touch()
@@ -102,6 +132,7 @@ class Tracer:
         for setting in GDB_SETTINGS:
             gdb.execute("set " + setting)
 
+        gdb.execute("file /workspace/program")
         gdb.execute("skip file /opt/tracker/heap_tracker.c")
 
         gdb.events.stop.connect(self.on_stop)
@@ -148,4 +179,12 @@ def is_valid_frame(frame: gdb.Frame | None) -> bool:
 
 
 if __name__ == "__main__":
-    Tracer().run()
+    request = json.load(sys.stdin)
+
+    # o stdout do container fica só pro trace, o resto que o gdb imprime é descartado
+    trace = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
+
+    with trace:
+        result = Tracer().run(request["source"], request["stdin"])
+        json.dump(result, trace, separators=(",", ":"))

@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"tcc-server/internal/api"
-	"tcc-server/internal/execution"
-	"tcc-server/internal/sandbox"
 )
 
 func main() {
@@ -21,14 +19,7 @@ func main() {
 
 	log.SetFlags(log.Ltime)
 
-	handlerConfig := api.DefaultConfig()
-
-	sandboxManager, err := sandbox.NewManager(sandbox.DefaultConfig())
-	if err != nil {
-		log.Fatalf("create sandbox manager: %v", err)
-	}
-
-	router := api.NewRouter(execution.NewRunner(sandboxManager), handlerConfig)
+	router := api.NewRouter(api.DefaultConfig())
 
 	server := &http.Server{
 		Addr:              ":8080",
@@ -55,10 +46,4 @@ func main() {
 		log.Printf("shutdown http server: %v", err)
 	}
 	cancelHTTP()
-
-	sandboxCtx, cancelSandboxes := context.WithTimeout(context.Background(), 10*time.Second)
-	if err := sandboxManager.Close(sandboxCtx); err != nil { // removes any sandboxes that survived their sessions, then closes Docker.
-		log.Printf("shutdown sandbox manager: %v", err)
-	}
-	cancelSandboxes()
 }

@@ -17,4 +17,7 @@ RUN useradd -m -u 10001 runner \
 USER runner
 WORKDIR /workspace
 
-CMD ["sleep", "infinity"]
+# um container por execucao: le {"source","stdin"} do stdin e escreve o trace no stdout
+ENTRYPOINT ["timeout", "-s", "KILL", "20", \
+    "gdb", "--quiet", "-nx", "--batch", "-iex", "set auto-load off", \
+    "-x", "/opt/gdb-memory-snapshot/trace.py"]

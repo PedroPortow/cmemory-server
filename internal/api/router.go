@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"slices"
@@ -13,11 +14,7 @@ import (
 	"tcc-server/internal/execution"
 )
 
-type Runner interface {
-	Run(context.Context, execution.Request) (*execution.Trace, error)
-}
-
-func NewRouter(runner Runner, cfg Config) http.Handler {
+func NewRouter(cfg Config) http.Handler {
 	slots := make(chan struct{}, max(1, cfg.MaxConcurrent))
 	router := http.NewServeMux()
 
@@ -50,19 +47,20 @@ func NewRouter(runner Runner, cfg Config) http.Handler {
 			return
 		}
 
-		trace, err := runner.Run(r.Context(), request)
+		trace, err := execution.Run(r.Context(), request)
 
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				return
 			}
 
+			log.Printf("execute: %v", err)
 			writeError(w, http.StatusGatewayTimeout, "errooo")
 			return
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(trace)
+		_, _ = w.Write(trace)
 	})
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
