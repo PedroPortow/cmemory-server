@@ -1,5 +1,3 @@
-"""Shared structural types for the memory snapshot pipeline."""
-
 from __future__ import annotations
 
 from typing import Literal, NotRequired, TypeAlias, TypedDict
@@ -16,7 +14,6 @@ class Variable(TypedDict):
     value: str
     address: NotRequired[str]
     size: NotRequired[int]
-
     fields: NotRequired[list[Variable]]
 
 
@@ -49,6 +46,9 @@ class SnapshotBody(TypedDict):
     heap: list[HeapBlock]
 
 
-class MemorySnapshot(SnapshotBody):
+class MemorySnapshot(TypedDict):
+    frames: list[Frame]
+    globals: list[Variable]
+    heap: NotRequired[list[HeapBlock]]  # ausente = igual à do passo anterior
     id: str
     createdAt: int

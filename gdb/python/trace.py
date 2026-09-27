@@ -16,7 +16,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from memory_snapshot.models import MemorySnapshot
 from memory_snapshot.snapshot import SnapshotBuilder
 
+MAX_STEPS = 2000000000
 MAX_OUTPUT_BYTES = 64 << 10  # 64 KB
+
+MAX_TRACE_BYTES = 30 << 20  # abaixo do MaxTraceBytes do runner.go
+DEADLINE_SECONDS = 50  # 15 segs??, antes do timeout do contianer
 TRACKER_FINALIZER = "__heap_tracker_finalize"
 
 GCC = [
@@ -48,13 +52,13 @@ GDB_SETTINGS = (
 class Step(TypedDict):
     memory: MemorySnapshot | None
     output: str
-    terminal: bool
+    isLast: bool
 
 
 class Trace(TypedDict):
     status: Literal["finished", "compile_error", "runtime_error", "limit"]
     diagnostics: str
-    steps: list[Step]
+    steps: list[str]  # cada passo já serializado
     exitCode: NotRequired[int]
 
 
@@ -71,6 +75,9 @@ class Tracer:
         self.signal: str | None = None  # segfault e coisas do tipo, deu ruim
         self.exited = False
         self.final_memory: MemorySnapshot | None = None
+        self.trace_bytes = 0
+        self.last_heap: str | None = None
+        self.deadline = time.monotonic() + DEADLINE_SECONDS
 
     def memory(self, final: bool = False) -> MemorySnapshot:
         body = self.builder.build(is_final=final)
@@ -87,15 +94,36 @@ class Tracer:
         with open("output", "rb") as output:
             raw_output = output.read(MAX_OUTPUT_BYTES + 1)
 
-        self.result["steps"].append(
-            {
-                "memory": memory,
-                "output": raw_output[:MAX_OUTPUT_BYTES].decode(
-                    "utf-8", errors="replace"
-                ),
-                "terminal": is_last,
-            }
-        )
+        # a heap só vai quando muda, isso economiza um pouco no tamanho do snapshot
+        # TODO: o ideal seria a cada step mandar somente o delta das mudanças q tiveram. Pra isso todo variable e tal precisrai ter um ID
+        # possivelmente.... mas eu acho que o gargalo vai continuar sendo o tempo de execucao, n adiantam otimizar mais o tamanho do snapshot
+        # por enquanto
+        if memory is not None:
+            heap = json.dumps(memory["heap"], separators=(",", ":"))
+
+            if heap == self.last_heap:
+                del memory["heap"]
+            self.last_heap = heap
+
+        step: Step = {
+            "memory": memory,
+            "output": raw_output[:MAX_OUTPUT_BYTES].decode("utf-8", errors="replace"),
+            "isLast": is_last,
+        }
+
+        # serializa na hora pra não acumular snapshot gigante em memória
+        encoded_step = json.dumps(step, separators=(",", ":"))
+        self.trace_bytes += len(encoded_step)
+        self.result["steps"].append(encoded_step)
+
+    def limit(self) -> str | None:
+        if len(self.result["steps"]) >= MAX_STEPS - 1:
+            return f"Limite de {MAX_STEPS} passos atingido."
+        if self.trace_bytes >= MAX_TRACE_BYTES:
+            return "Limite de memória capturada atingido."
+        if time.monotonic() >= self.deadline:
+            return f"Limite de {DEADLINE_SECONDS} segundos atingido."
+        return None
 
     def on_stop(self, event: gdb.StopEvent) -> None:
         if isinstance(event, gdb.SignalEvent):
@@ -164,6 +192,12 @@ class Tracer:
                 finalizer.delete()
                 gdb.execute("continue", to_string=True)
             elif is_valid_frame(frame):
+                if reason := self.limit():
+                    self.result["status"] = "limit"
+                    self.result["diagnostics"] = reason
+                    self.snapshot(self.memory(), is_last=True)
+                    break
+
                 self.snapshot(self.memory())
                 gdb.execute("step", to_string=True)
             else:
@@ -187,4 +221,6 @@ if __name__ == "__main__":
 
     with trace:
         result = Tracer().run(request["source"], request["stdin"])
-        json.dump(result, trace, separators=(",", ":"))
+        steps = ",".join(result.pop("steps"))
+        header = json.dumps(result, separators=(",", ":"))
+        trace.write(f'{header[:-1]},"steps":[{steps}]}}')
