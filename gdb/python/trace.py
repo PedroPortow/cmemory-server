@@ -21,7 +21,6 @@ MAX_OUTPUT_BYTES = 64 << 10  # 64 KB
 
 MAX_TRACE_BYTES = 30 << 20  # abaixo do MaxTraceBytes do runner.go
 DEADLINE_SECONDS = 50  # 15 segs??, antes do timeout do contianer
-TRACKER_FINALIZER = "__heap_tracker_finalize"
 
 GCC = [
     "gcc",
@@ -128,6 +127,11 @@ class Tracer:
     def on_stop(self, event: gdb.StopEvent) -> None:
         if isinstance(event, gdb.SignalEvent):
             self.signal = event.stop_signal
+        elif (
+            isinstance(event, gdb.BreakpointEvent)
+            and event.breakpoint.type == gdb.BP_CATCHPOINT
+        ):
+            self.final_memory = self.memory(final=True)
 
     def on_exit(self, event: gdb.ExitedEvent) -> None:
         self.exited = True
@@ -167,7 +171,7 @@ class Tracer:
         gdb.events.exited.connect(self.on_exit)
 
         gdb.Breakpoint("main", temporary=True, internal=True)
-        finalizer = gdb.Breakpoint(TRACKER_FINALIZER, internal=True)
+        gdb.execute("catch syscall exit_group")
 
         gdb.execute("run < stdin > output 2>&1", to_string=True)
 
@@ -187,11 +191,7 @@ class Tracer:
 
             frame = gdb.newest_frame()  # se ainda tiver
 
-            if frame is not None and frame.name() == TRACKER_FINALIZER:
-                self.final_memory = self.memory(final=True)
-                finalizer.delete()
-                gdb.execute("continue", to_string=True)
-            elif is_valid_frame(frame):
+            if is_valid_frame(frame):
                 if reason := self.limit():
                     self.result["status"] = "limit"
                     self.result["diagnostics"] = reason
@@ -209,7 +209,9 @@ def is_valid_frame(frame: gdb.Frame | None) -> bool:
         return False
 
     symtab = frame.find_sal().symtab
-    return symtab.fullname() == str(Path("main.c").resolve())  # avoids weird libc stuff
+    return symtab is not None and symtab.fullname() == str(
+        Path("main.c").resolve()
+    )  # avoids weird libc stuff
 
 
 if __name__ == "__main__":

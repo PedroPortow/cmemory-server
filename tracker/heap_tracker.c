@@ -4,11 +4,7 @@
 
 #define HEAP_TRACKER_MAX_EVENTS 4096
 
-enum heap_event_kind {
-  HEAP_MALLOC = 1,
-  HEAP_CALLOC = 2,
-  HEAP_FREE = 4
-};
+enum heap_event_kind { HEAP_MALLOC = 1, HEAP_CALLOC = 2, HEAP_FREE = 4 };
 
 typedef struct {
   int kind;
@@ -54,17 +50,8 @@ void __wrap_free(void *ptr) {
   __real_free(ptr);
 }
 
-// essa funcao roda logo antes do programa terminar e serve de parada pro GDB
-// tirar o ultimo snapshot do heap enquanto a memoria ainda existe. noinline
-// impede o compilador de sumir com a funcao e o assembly vazio cria um ponto
-// real de parada sem fazer nada, so avisando que a memoria pode ser observada.
-__attribute__((noinline)) void __heap_tracker_finalize(void) {
-  __asm__ volatile("" ::: "memory");
-}
-
-// roda antes da main: registra o finalizador no atexit e tira o buffer do
-// stdout. A saída vai para um arquivo e precisa estar visível em cada passo.
+// roda antes da main e tira o buffer do stdout. A saída vai para um arquivo e
+// precisa estar visível em cada passo.
 __attribute__((constructor)) static void install_heap_tracker(void) {
   setvbuf(stdout, NULL, _IONBF, 0);
-  atexit(__heap_tracker_finalize);
 }
