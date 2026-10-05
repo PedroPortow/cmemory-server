@@ -1,6 +1,7 @@
 package api
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -60,7 +61,17 @@ func NewRouter(cfg Config) http.Handler {
 		}
 
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(trace)
+
+		// TODO: gzip on caddy? idk
+		if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			_, _ = w.Write(trace)
+			return
+		}
+
+		w.Header().Set("Content-Encoding", "gzip")
+		gz := gzip.NewWriter(w)
+		_, _ = gz.Write(trace)
+		_ = gz.Close()
 	})
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const MaxTraceBytes = 16 << 20
+const MaxTraceBytes = 32 << 20
 
 type Request struct {
 	Source string `json:"source"`
