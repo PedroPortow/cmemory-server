@@ -7,7 +7,7 @@
 enum heap_event_kind { HEAP_MALLOC = 1, HEAP_CALLOC = 2, HEAP_FREE = 4 };
 
 typedef struct {
-  int kind;
+  enum heap_event_kind kind;
   void *ptr;
   size_t size;
 } heap_event_t;
@@ -20,7 +20,7 @@ void *__real_malloc(size_t size);
 void *__real_calloc(size_t count, size_t size);
 void __real_free(void *ptr);
 
-static void record_event(int kind, void *ptr, size_t size) {
+static void record_event(enum heap_event_kind kind, void *ptr, size_t size) {
   if (__heap_event_count == HEAP_TRACKER_MAX_EVENTS) {
     __heap_events_dropped++;
     return;

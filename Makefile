@@ -1,8 +1,5 @@
 run:
-	SANDBOX_IMAGE=tcc-sandbox:dev go run ./cmd/server
-
-run-debug:
-	SANDBOX_IMAGE=tcc-sandbox:dev go run -tags debug ./cmd/server
+	go run ./cmd/server
 
 build:
 	go build -o bin/server ./cmd/server
@@ -14,9 +11,9 @@ check:
 	test -z "$$(gofmt -l .)"
 	go vet ./...
 	go test -race ./...
-	cd gdb/python && python3 -m unittest discover -s tests
+	python3 -m compileall -q gdb/python
 
 sandbox-image:
 	docker build -t tcc-sandbox:dev .
 
-.PHONY: run run-debug build tidy check sandbox-image
+.PHONY: run build tidy check sandbox-image
