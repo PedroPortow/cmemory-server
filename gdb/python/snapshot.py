@@ -180,6 +180,7 @@ def to_variable(name: str, value: gdb.Value, pointers: list[gdb.Value]) -> dict:
         variable["address"] = hex(int(value.address))
 
     if type.code == gdb.TYPE_CODE_PTR:
+        variable["pointee"] = str(type.target().unqualified().strip_typedefs())
         pointers.append(value)
     elif type.code == gdb.TYPE_CODE_STRUCT:
         variable["fields"] = [to_variable(field.name, value[field], pointers) for field in type.fields() if field.name]
