@@ -1,7 +1,6 @@
 {
   "include": [
-    "gdb/python/memory_snapshot",
-    "gdb/python/trace.py"
+    "gdb/python"
   ],
   "extraPaths": [
     "gdb/python"

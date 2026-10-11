@@ -1,28 +1,19 @@
-from __future__ import annotations
 
 import json
 import os
 import subprocess
 import sys
-import time
 import traceback
 from pathlib import Path
-from typing import Literal, NotRequired, TypedDict
+from typing import Any, TextIO
 
 import gdb
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, os.path.dirname(__file__))  # o gdb -x não põe a pasta do script no path
 
-from memory_snapshot.models import MemorySnapshot
-from memory_snapshot.snapshot import SnapshotBuilder
+import snapshot
 
-MAX_STEPS = 2000000000
-MAX_OUTPUT_BYTES = 64 << 10  # 64 KB
-
-MAX_TRACE_BYTES = 30 << 20  # abaixo do MaxTraceBytes do runner.go
-DEADLINE_SECONDS = 50  # 15 segs??, antes do timeout do contianer
-
-GCC = [
+COMPILE_CMD = (
     "gcc",
     "-g",
     "-O0",
@@ -34,9 +25,10 @@ GCC = [
     "-Wl,--wrap=malloc",
     "-Wl,--wrap=calloc",
     "-Wl,--wrap=free",
+    "-Wl,-z,now",  # resolve a libc no load, senão o primeiro step em cada função atravessa o resolver
     "-o",
     "/workspace/program",
-]
+)
 
 GDB_SETTINGS = (
     "pagination off",
@@ -47,182 +39,114 @@ GDB_SETTINGS = (
     "debuginfod enabled off",
 )
 
+DEADLINE_SECONDS = 15  # antes do timeout -s KILL 20 do Dockerfile, que corta o JSON no meio
+MAX_TRACE_BYTES = 30 << 20  # abaixo do MaxTraceBytes (32 MB) do runner.go
+MAX_OUTPUT_BYTES = 64 << 10  # cada passo carrega o output inteiro
 
-class Step(TypedDict):
-    memory: MemorySnapshot | None
-    output: str
-    isLast: bool
-
-
-class Trace(TypedDict):
-    status: Literal["finished", "compile_error", "runtime_error", "limit"]
-    diagnostics: str
-    steps: list[str]  # cada passo já serializado
-    exitCode: NotRequired[int]
+last_stop: gdb.StopEvent | None = None
+last_heap: str | None = None
+step_count = 0
+trace_bytes = 0
 
 
-class Tracer:
-    def __init__(self) -> None:
-        self.builder = SnapshotBuilder()
+def on_stop(event: gdb.StopEvent) -> None:
+    global last_stop
+    last_stop = event
 
-        self.result: Trace = {
-            "status": "runtime_error",
-            "diagnostics": "A captura foi interrompida antes de concluir.",
-            "steps": [],
-        }
+def compile(source: str) -> subprocess.CompletedProcess[str]:
+    Path("main.c").write_text(source, encoding="utf-8")
+    return subprocess.run(COMPILE_CMD, capture_output=True, encoding="utf-8", errors="replace")
 
-        self.signal: str | None = None  # segfault e coisas do tipo, deu ruim
-        self.exited = False
-        self.final_memory: MemorySnapshot | None = None
-        self.trace_bytes = 0
-        self.last_heap: str | None = None
-        self.deadline = time.monotonic() + DEADLINE_SECONDS
+def start(stdin: str) -> None:
+    Path("stdin").write_text(stdin, encoding="utf-8")
+    Path("output").touch()
 
-    def memory(self, final: bool = False) -> MemorySnapshot:
-        body = self.builder.build(is_final=final)
+    for setting in GDB_SETTINGS:
+        gdb.execute("set " + setting)
 
-        return {
-            "frames": body["frames"],
-            "globals": body["globals"],
-            "heap": body["heap"],
-            "id": f"snap-{len(self.result['steps']) + 1}",
-            "createdAt": int(time.time() * 1000),
-        }
+    gdb.execute("file /workspace/program")
+    gdb.execute("skip file /opt/tracker/heap_tracker.c")  # o step não entra no __wrap_malloc
 
-    def snapshot(self, memory: MemorySnapshot | None, is_last: bool = False) -> None:
-        with open("output", "rb") as output:
-            raw_output = output.read(MAX_OUTPUT_BYTES + 1)
-
-        # a heap só vai quando muda, isso economiza um pouco no tamanho do snapshot
-        # TODO: o ideal seria a cada step mandar somente o delta das mudanças q tiveram. Pra isso todo variable e tal precisrai ter um ID
-        # possivelmente.... mas eu acho que o gargalo vai continuar sendo o tempo de execucao, n adiantam otimizar mais o tamanho do snapshot
-        # por enquanto
-        if memory is not None:
-            heap = json.dumps(memory["heap"], separators=(",", ":"))
-
-            if heap == self.last_heap:
-                del memory["heap"]
-            self.last_heap = heap
-
-        step: Step = {
-            "memory": memory,
-            "output": raw_output[:MAX_OUTPUT_BYTES].decode("utf-8", errors="replace"),
-            "isLast": is_last,
-        }
-
-        # serializa na hora pra não acumular snapshot gigante em memória
-        encoded_step = json.dumps(step, separators=(",", ":"))
-        self.trace_bytes += len(encoded_step)
-        self.result["steps"].append(encoded_step)
-
-    def limit(self) -> str | None:
-        if len(self.result["steps"]) >= MAX_STEPS - 1:
-            return f"Limite de {MAX_STEPS} passos atingido."
-        if self.trace_bytes >= MAX_TRACE_BYTES:
-            return "Limite de memória capturada atingido."
-        if time.monotonic() >= self.deadline:
-            return f"Limite de {DEADLINE_SECONDS} segundos atingido."
-        return None
-
-    def on_stop(self, event: gdb.StopEvent) -> None:
-        if isinstance(event, gdb.SignalEvent):
-            self.signal = event.stop_signal
-        elif (
-            isinstance(event, gdb.BreakpointEvent)
-            and event.breakpoint.type == gdb.BP_CATCHPOINT
-        ):
-            self.final_memory = self.memory(final=True)
-
-    def on_exit(self, event: gdb.ExitedEvent) -> None:
-        self.exited = True
-        code = getattr(event, "exit_code", None)
-
-        if code is not None:
-            self.result["exitCode"] = code
-
-    def run(self, source: str, stdin: str) -> Trace:
-        Path("main.c").write_text(source, encoding="utf-8")
-        Path("stdin").write_text(stdin, encoding="utf-8")
-
-        gcc = subprocess.run(
-            GCC, capture_output=True, encoding="utf-8", errors="replace"
-        )
-        if gcc.returncode != 0:
-            return {"status": "compile_error", "diagnostics": gcc.stderr, "steps": []}
-
-        try:
-            self._run()
-        except Exception:
-            traceback.print_exc()  # vai pro log do server, o aluno vê a mensagem padrão
-
-        self.result["diagnostics"] = gcc.stderr + self.result["diagnostics"]
-        return self.result
-
-    def _run(self) -> None:
-        Path("output").touch()
-
-        for setting in GDB_SETTINGS:
-            gdb.execute("set " + setting)
-
-        gdb.execute("file /workspace/program")
-        gdb.execute("skip file /opt/tracker/heap_tracker.c")
-
-        gdb.events.stop.connect(self.on_stop)
-        gdb.events.exited.connect(self.on_exit)
-
-        gdb.Breakpoint("main", temporary=True, internal=True)
-        gdb.execute("catch syscall exit_group")
-
-        gdb.execute("run < stdin > output 2>&1", to_string=True)
-
-        while True:
-            if self.signal:
-                self.result["status"] = "runtime_error"
-                self.result["diagnostics"] = self.signal
-
-                self.snapshot(self.memory(), is_last=True)
-                break
-
-            if self.exited:
-                self.result["status"] = "finished"
-                self.result["diagnostics"] = ""
-                self.snapshot(self.final_memory, is_last=True)
-                break
-
-            frame = gdb.newest_frame()  # se ainda tiver
-
-            if is_valid_frame(frame):
-                if reason := self.limit():
-                    self.result["status"] = "limit"
-                    self.result["diagnostics"] = reason
-                    self.snapshot(self.memory(), is_last=True)
-                    break
-
-                self.snapshot(self.memory())
-                gdb.execute("step", to_string=True)
-            else:
-                gdb.execute("finish", to_string=True)
+    gdb.events.stop.connect(on_stop)
+    gdb.Breakpoint("main", temporary=True, internal=True)
+    gdb.execute("run < stdin > output 2>&1", to_string=True)
 
 
-def is_valid_frame(frame: gdb.Frame | None) -> bool:
-    if frame is None:
-        return False
+def step_until_end(out: TextIO) -> dict[str, Any]:
+    # um while (TRUE) da vida numa linha só trava dentro do step, então quem corta o tempo é um processo de fora.
+    # o SIGINT faz o gdb parar o programa e o step volta
+    subprocess.Popen(["sh", "-c", f"sleep {DEADLINE_SECONDS} && kill -INT {gdb.selected_inferior().pid}"])
 
-    symtab = frame.find_sal().symtab
-    return symtab is not None and symtab.fullname() == str(
-        Path("main.c").resolve()
-    )  # avoids weird libc stuff
+    while gdb.selected_inferior().pid and not isinstance(last_stop, gdb.SignalEvent):
+        memory = snapshot.build()
+
+        if trace_bytes >= MAX_TRACE_BYTES:
+            write_step(out, memory, is_last=True)
+            return {"status": "limit", "diagnostics": "Limite de memória capturada atingido."}
+
+        write_step(out, memory, is_last=False)
+        gdb.execute("step", to_string=True)
+
+    if isinstance(last_stop, gdb.SignalEvent):
+        write_step(out, snapshot.build(), is_last=True)
+
+        if last_stop.stop_signal == "SIGINT":
+            return {"status": "limit", "diagnostics": f"Limite de {DEADLINE_SECONDS} segundos atingido."}
+        return {"status": "runtime_error", "diagnostics": last_stop.stop_signal}
+
+    # o processo já terminou? repete a última memória com a saída completa
+    write_step(out, memory, is_last=True)
+
+    result: dict[str, Any] = {"status": "finished", "diagnostics": ""}
+    if (code := gdb.convenience_variable("_exitcode")) is not None:  # vazio se morreu por SIGKILL
+        result["exitCode"] = int(code)
+
+    return result
+
+
+def write_step(out: TextIO, memory: dict[str, Any], is_last: bool) -> None:
+    global last_heap, step_count, trace_bytes
+
+    heap = json.dumps(memory["heap"], separators=(",", ":"))
+    if heap == last_heap:
+        memory = {key: value for key, value in memory.items() if key != "heap"}
+
+    last_heap = heap
+
+    with open("output", "rb") as file:
+        output = file.read(MAX_OUTPUT_BYTES).decode("utf-8", errors="replace")
+
+    step = json.dumps({"memory": memory, "output": output, "isLast": is_last}, separators=(",", ":"))
+    out.write(("," if step_count else "") + step)
+    step_count += 1
+    trace_bytes += len(step)
+
+
+def run(source: str, stdin: str, out: TextIO) -> dict[str, Any]:
+    gcc = compile(source)
+
+    if gcc.returncode != 0:
+        return {"status": "compile_error", "diagnostics": gcc.stderr}
+
+    start(stdin)
+    result = step_until_end(out)
+    result["diagnostics"] = gcc.stderr + result["diagnostics"]  # warnings do -Wall/-Wextra
+    return result
 
 
 if __name__ == "__main__":
     request = json.load(sys.stdin)
 
     # o stdout do container fica só pro trace, o resto que o gdb imprime é descartado
-    trace = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    out = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
 
-    with trace:
-        result = Tracer().run(request["source"], request["stdin"])
-        steps = ",".join(result.pop("steps"))
-        header = json.dumps(result, separators=(",", ":"))
-        trace.write(f'{header[:-1]},"steps":[{steps}]}}')
+    out.write('{"steps":[')
+    try:
+        result = run(request["source"], request["stdin"], out)
+    except Exception:
+        traceback.print_exc()  # log do server so
+        result = {"status": "runtime_error", "diagnostics": "A captura foi interrompida antes de concluir."}
+
+    out.write("]," + json.dumps(result, separators=(",", ":"))[1:])
+    out.close()
