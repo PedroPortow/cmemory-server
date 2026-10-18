@@ -6,11 +6,13 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"os/signal"
 	"syscall"
 	"time"
 
 	"tcc-server/internal/api"
+	"tcc-server/internal/execution"
 )
 
 func main() {
@@ -19,7 +21,7 @@ func main() {
 
 	log.SetFlags(log.Ltime)
 
-	router := api.NewRouter(api.DefaultConfig())
+	router := api.NewRouter(api.DefaultConfig(), execution.NewCache(os.Getenv("REDIS_ADDR")))
 
 	server := &http.Server{
 		Addr:              ":8080",

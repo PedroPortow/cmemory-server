@@ -91,7 +91,7 @@ def step_until_end(out: TextIO) -> dict[str, Any]:
         write_step(out, snapshot.build(), is_last=True)
 
         if last_stop.stop_signal == "SIGINT":
-            return {"status": "limit", "diagnostics": f"Limite de {DEADLINE_SECONDS} segundos atingido."}
+            return {"status": "limit", "diagnostics": f"Limite de {DEADLINE_SECONDS}s atingido.", "cacheable": False}
         return {"status": "runtime_error", "diagnostics": last_stop.stop_signal}
 
     # o processo já terminou? repete a última memória com a saída completa
@@ -146,7 +146,9 @@ if __name__ == "__main__":
         result = run(request["source"], request["stdin"], out)
     except Exception:
         traceback.print_exc()  # log do server so
-        result = {"status": "runtime_error", "diagnostics": "A captura foi interrompida antes de concluir."}
+        result = {"status": "runtime_error", "diagnostics": "A captura foi interrompida antes de concluir.", "cacheable": False}
+
+    result.setdefault("cacheable", True)
 
     out.write("]," + json.dumps(result, separators=(",", ":"))[1:])
     out.close()

@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -11,12 +12,21 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
+
+	"golang.org/x/sync/semaphore"
+	"golang.org/x/sync/singleflight"
 
 	"tcc-server/internal/execution"
 )
 
-func NewRouter(cfg Config) http.Handler {
-	slots := make(chan struct{}, max(1, cfg.MaxConcurrent))
+var errQueueFull = errors.New("queue full")
+
+func NewRouter(cfg Config, cache *execution.Cache) http.Handler {
+	slots := semaphore.NewWeighted(40) // VAIDAR ESSE MAXCONCURRENTS AQ TODO
+
+	// junta requests iguais que chegam ao mesmo tempo numa execução #maneiro
+	var flight singleflight.Group
 	router := http.NewServeMux()
 
 	router.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
@@ -40,38 +50,63 @@ func NewRouter(cfg Config) http.Handler {
 			return
 		}
 
-		select {
-		case slots <- struct{}{}:
-			defer func() { <-slots }()
-		default:
+		key := execution.Key(request)
+		if cached := cache.Get(r.Context(), key); cached != nil {
+			writeTrace(w, cached, "HIT")
+			return
+		}
+
+		// a execução segue mesmo se esse cliente sair, pq outros podem estar esperando ela
+		ctx := context.WithoutCancel(r.Context())
+
+		// o primeiro request com essa key roda a função. quem chegar com a mesma key
+		// enquanto ela roda só espera e recebe o mesmo resultado.
+		ran := false
+		result, err, _ := flight.Do(key, func() (any, error) {
+			ran = true
+
+			// espera até 6s por uma das vagas do pool
+			queueCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
+
+			defer cancel()
+			if err := slots.Acquire(queueCtx, 1); err != nil {
+				return nil, errQueueFull
+			}
+			defer slots.Release(1)
+
+			trace, err := execution.Run(ctx, request)
+			if err != nil {
+				return nil, err
+			}
+
+			var compressed bytes.Buffer
+			gzipWriter := gzip.NewWriter(&compressed)
+			_, _ = gzipWriter.Write(trace)
+			_ = gzipWriter.Close()
+
+			if execution.Cacheable(trace) {
+				cache.Set(ctx, key, compressed.Bytes())
+			}
+
+			return compressed.Bytes(), nil
+		})
+
+		if errors.Is(err, errQueueFull) {
 			writeError(w, http.StatusServiceUnavailable, "deu ruim")
 			return
 		}
 
-		trace, err := execution.Run(r.Context(), request)
-
 		if err != nil {
-			if errors.Is(err, context.Canceled) {
-				return
-			}
-
 			log.Printf("execute: %v", err)
 			writeError(w, http.StatusGatewayTimeout, "errooo")
 			return
 		}
 
-		w.Header().Set("Content-Type", "application/json")
-
-		// TODO: gzip on caddy? idk
-		if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
-			_, _ = w.Write(trace)
-			return
+		status := "SHARED"
+		if ran {
+			status = "MISS"
 		}
-
-		w.Header().Set("Content-Encoding", "gzip")
-		gz := gzip.NewWriter(w)
-		_, _ = gz.Write(trace)
-		_ = gz.Close()
+		writeTrace(w, result.([]byte), status)
 	})
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -98,6 +133,14 @@ func NewRouter(cfg Config) http.Handler {
 
 		router.ServeHTTP(w, r)
 	})
+}
+
+// writeTrace manda o gz direto, então o cliente precisa aceitar gzip
+func writeTrace(w http.ResponseWriter, gz []byte, cacheStatus string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Encoding", "gzip")
+	w.Header().Set("X-Cache", cacheStatus)
+	_, _ = w.Write(gz)
 }
 
 func writeError(w http.ResponseWriter, status int, message string) {
