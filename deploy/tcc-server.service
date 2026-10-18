@@ -1,0 +1,14 @@
+[Unit]
+After=docker.service
+Requires=docker.service
+
+[Service]
+User=porto
+WorkingDirectory=/home/porto/app/server
+Environment=REDIS_ADDR=localhost:6379
+Environment=ALLOWED_ORIGINS=https://tcc-frontend-tan.vercel.app
+ExecStart=/home/porto/app/server/bin/server-linux
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -21,7 +22,12 @@ func main() {
 
 	log.SetFlags(log.Ltime)
 
-	router := api.NewRouter(api.DefaultConfig(), execution.NewCache(os.Getenv("REDIS_ADDR")))
+	cfg := api.DefaultConfig()
+	if origins := os.Getenv("ALLOWED_ORIGINS"); origins != "" {
+		cfg.AllowedOrigins = append(cfg.AllowedOrigins, strings.Split(origins, ",")...)
+	}
+
+	router := api.NewRouter(cfg, execution.NewCache(os.Getenv("REDIS_ADDR")))
 
 	server := &http.Server{
 		Addr:              ":8080",
