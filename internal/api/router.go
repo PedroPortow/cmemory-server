@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sync/semaphore"
 	"golang.org/x/sync/singleflight"
 
 	"tcc-server/internal/execution"
@@ -22,9 +21,7 @@ import (
 
 var errQueueFull = errors.New("queue full")
 
-func NewRouter(cfg Config, cache *execution.Cache) http.Handler {
-	slots := semaphore.NewWeighted(40) // VAIDAR ESSE MAXCONCURRENTS AQ TODO
-
+func NewRouter(cfg Config, cache *execution.Cache, workers chan string) http.Handler {
 	// junta requests iguais que chegam ao mesmo tempo numa execução #maneiro
 	var flight singleflight.Group
 	router := http.NewServeMux()
@@ -65,16 +62,16 @@ func NewRouter(cfg Config, cache *execution.Cache) http.Handler {
 		result, err, _ := flight.Do(key, func() (any, error) {
 			ran = true
 
-			// espera até 6s por uma das vagas do pool
-			queueCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
-
-			defer cancel()
-			if err := slots.Acquire(queueCtx, 1); err != nil {
+			// espera até 6s por um worker livre
+			var worker string
+			select {
+			case worker = <-workers:
+			case <-time.After(6 * time.Second):
 				return nil, errQueueFull
 			}
-			defer slots.Release(1)
+			defer func() { workers <- worker }()
 
-			trace, err := execution.Run(ctx, request)
+			trace, err := execution.Run(ctx, worker, request)
 			if err != nil {
 				return nil, err
 			}

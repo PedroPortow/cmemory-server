@@ -27,7 +27,12 @@ func main() {
 		cfg.AllowedOrigins = append(cfg.AllowedOrigins, strings.Split(origins, ",")...)
 	}
 
-	router := api.NewRouter(cfg, execution.NewCache(os.Getenv("REDIS_ADDR")))
+	workers, err := execution.NewPool(4) // TODO: vlaidar na vps
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	router := api.NewRouter(cfg, execution.NewCache(os.Getenv("REDIS_ADDR")), workers)
 
 	server := &http.Server{
 		Addr:              ":8080",
