@@ -1,5 +1,8 @@
 import functools
+
 import gdb
+
+NULL_POINTER = "0x0"
 
 KIND_BY_CODE = {
     gdb.TYPE_CODE_STRUCT: "struct",
@@ -14,27 +17,52 @@ KIND_BY_CODE = {
 
 MAX_CELLS = 300  # temporário
 
+# tipo de cada bloco no último passo em que um ponteiro chegou nele
+block_types: dict[str, gdb.Type] = {}
+
+
 def build() -> dict:
-    pointers: list[gdb.Value] = []  # nova a cada passo, senão acumula ponteiros dos passos anteriores
+    pointers: list[gdb.Value] = []
 
     stack_frames = read_stack(pointers)
-    statics = [to_variable(name, symbol.value(), pointers) for name, symbol in static_symbols()]
+    statics = [
+        to_variable(name, symbol.value(), pointers) for name, symbol in static_symbols()
+    ]
 
     heap = read_heap()
     enrich_heap(heap, pointers)
 
-    return {
-        "frames": stack_frames,
-        "statics": statics,
-        "heap": heap
-    }
+    return {"frames": stack_frames, "statics": statics, "heap": heap}
+
 
 def enrich_heap(heap, pointers):
-    pending_untyped_blocks = {} # endereço -> untyped_heap_block
+    pending_untyped_blocks = {}  # endereço -> untyped_heap_block
     for block in heap:
-        if block["status"] == "allocated":
-            pending_untyped_blocks[block["address"]] = block
+        pending_untyped_blocks[block["address"]] = block
 
+    fill_blocks(pending_untyped_blocks, pointers)
+
+    #   struct No *buildNode() {
+    #       struct No *n = malloc(sizeof *n);
+    #       return n;   // nesse passo o endereço ta tudo no registrador
+    #   }
+    #
+    #   int main() {
+    #       buildNode();  // retorno ignorado, bloco vazou
+    #   }
+    #
+    # nenhum ponteiro vivo chega no bloco (return func() com o endereço só no registrador),
+    #  mas a memória dele continua com o tipo de ante
+    orphan_pointers = []
+    for address, block in pending_untyped_blocks.items():
+        if block["id"] in block_types:
+            previous_type = block_types[block["id"]]
+            orphan_pointers.append(gdb.Value(int(address, 16)).cast(previous_type))
+
+    fill_blocks(pending_untyped_blocks, orphan_pointers)
+
+
+def fill_blocks(pending_untyped_blocks, pointers):
     for pointer in pointers:
         untyped_block = pending_untyped_blocks.get(hex(int(pointer)))
 
@@ -43,7 +71,10 @@ def enrich_heap(heap, pointers):
             continue
 
         target = pointer.type.strip_typedefs().target().strip_typedefs()
-        if target.code in (gdb.TYPE_CODE_VOID, gdb.TYPE_CODE_FUNC) or not 0 < target.sizeof <= untyped_block["size"]:
+        if (
+            target.code in (gdb.TYPE_CODE_VOID, gdb.TYPE_CODE_FUNC)
+            or not 0 < target.sizeof <= untyped_block["size"]
+        ):
             continue  # void*, ponteiro pra função, struct opaca (sizeof 0) ou bloco menor que o tipo
 
         # tira o bloco do pending pra ele ser tipado uma vez só, pelo primeiro ponteiro com tipo.
@@ -66,9 +97,13 @@ def enrich_heap(heap, pointers):
             value = pointer.cast(target.array(count - 1).pointer()).dereference()
 
         try:
-            untyped_block["content"] = to_variable(f"*{untyped_block['id']}", value, pointers)
+            untyped_block["content"] = to_variable(
+                f"*{untyped_block['id']}", value, pointers
+            )
+            block_types[untyped_block["id"]] = pointer.type
         except gdb.error:
             pass  # ponteiro pra memória inválida
+
 
 def read_heap():
     heap_blocks = []
@@ -78,7 +113,11 @@ def read_heap():
     count = int(gdb.parse_and_eval("__heap_event_count"))
 
     for i in range(count):
-        kind, ptr, size = str(events[i]["kind"]), hex(int(events[i]["ptr"])), int(events[i]["size"])
+        kind, ptr, size = (
+            str(events[i]["kind"]),
+            hex(int(events[i]["ptr"])),
+            int(events[i]["size"]),
+        )
 
         if kind == "HEAP_FREE":
             block = allocated_blocks_by_address.pop(ptr, None)  # None no double free
@@ -86,37 +125,45 @@ def read_heap():
             if block:
                 block["status"] = "freed"
                 # block.pop("content", None)  # o client não mostra conteúdo de bloco liberado
-        elif ptr != "0x0":
+        elif ptr != NULL_POINTER:
             allocated_blocks_by_address[ptr] = {
                 "id": f"alloc-{i + 1}",
                 "address": ptr,
                 "size": size,
                 "status": "allocated",
-                "origin": kind.removeprefix("HEAP_").lower()
+                "origin": kind.removeprefix("HEAP_").lower(),
             }
             heap_blocks.append(allocated_blocks_by_address[ptr])
 
     return heap_blocks
 
 
-@functools.cache # que mitada
+@functools.cache  # que mitada
 def static_symbols() -> list[tuple[str, gdb.Symbol]]:
-    symtab = gdb.lookup_global_symbol("main").symtab
+    main = gdb.lookup_global_symbol("main")
+    assert main is not None  # o programa do aluno sempre tem main
+
+    symtab = main.symtab
     symbols = []
 
     for symbol in [*symtab.global_block(), *symtab.static_block()]:
         if symbol.is_variable:  # global ou static do arquivo
             symbols.append((symbol.name, symbol))
         elif symbol.is_function:  # procura as estáticas dentr da função
-            block = gdb.block_for_pc(int(symbol.value().address))
+            address = symbol.value().address
+            assert (
+                address is not None
+            )  # função sempre tem endereço #TODO: NAO ESTA PEGANDO STATICS DENTRO DE BLOCOS CONDICIONAIS, LACOS AINDA
+            block = gdb.block_for_pc(int(address))
 
-            while not block.function:  # no início da função o gdb pode devolver um bloco interno
-                block = block.superblock
-
-            symbols += [(f"{symbol.name}::{s.name}", s) for s in block if s.is_variable and s.addr_class == gdb.SYMBOL_LOC_STATIC]
+            if block:
+                symbols += [
+                    (f"{symbol.name}::{s.name}", s)
+                    for s in block
+                    if s.is_variable and s.addr_class == gdb.SYMBOL_LOC_STATIC
+                ]
 
     return sorted(symbols, key=lambda pair: pair[0])
-
 
 
 def read_stack(pointers: list[gdb.Value]) -> list[dict]:
@@ -166,6 +213,7 @@ def build_frame(frame: gdb.Frame, pointers: list[gdb.Value]) -> dict:
         "locals": sorted(local_variables, key=lambda v: v["name"]),
     }
 
+
 def to_variable(name: str, value: gdb.Value, pointers: list[gdb.Value]) -> dict:
     type = value.type.strip_typedefs()
 
@@ -183,10 +231,16 @@ def to_variable(name: str, value: gdb.Value, pointers: list[gdb.Value]) -> dict:
         variable["pointee"] = str(type.target().unqualified().strip_typedefs())
         pointers.append(value)
     elif type.code == gdb.TYPE_CODE_STRUCT:
-        variable["fields"] = [to_variable(field.name, value[field], pointers) for field in type.fields() if field.name]
+        variable["fields"] = [
+            to_variable(field.name, value[field], pointers)
+            for field in type.fields()
+            if field.name
+        ]
     elif type.code == gdb.TYPE_CODE_ARRAY:
         low, high = type.range()
         cells = range(low, min(high + 1, low + MAX_CELLS))
-        variable["fields"] = [to_variable(f"{name}[{i}]", value[i], pointers) for i in cells]
+        variable["fields"] = [
+            to_variable(f"{name}[{i}]", value[i], pointers) for i in cells
+        ]
 
     return variable
