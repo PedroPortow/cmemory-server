@@ -12,6 +12,10 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+const traceVersion = "v1"
+
+const cacheTTL = 7 * 24 * time.Hour // TODO VALIDAR SSO
+
 // guarda o trace gzipado por request
 type Cache struct {
 	rdb *redis.Client
@@ -36,7 +40,7 @@ func Key(r Request) string {
 	body, _ := json.Marshal(r)
 	sum := sha256.Sum256(body)
 
-	return "trace:" + hex.EncodeToString(sum[:])
+	return "trace:" + traceVersion + ":" + hex.EncodeToString(sum[:])
 }
 
 // dvolve nil em miss ou erro
@@ -58,7 +62,7 @@ func (c *Cache) Set(ctx context.Context, key string, gz []byte) {
 		return
 	}
 
-	if err := c.rdb.Set(ctx, key, gz, 0).Err(); err != nil {
+	if err := c.rdb.Set(ctx, key, gz, cacheTTL).Err(); err != nil {
 		log.Printf("cache set: %v", err)
 	}
 }

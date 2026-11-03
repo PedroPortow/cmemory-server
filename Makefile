@@ -15,6 +15,5 @@ check:
 
 sandbox-image:
 	docker build -t tcc-sandbox:dev .
-	-docker compose -f ../docker-compose.yml exec -T redis redis-cli flushdb # trace velho é de outra imagem
 
 .PHONY: run build tidy check sandbox-image
