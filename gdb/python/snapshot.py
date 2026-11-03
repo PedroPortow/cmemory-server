@@ -216,11 +216,18 @@ def build_frame(frame: gdb.Frame, pointers: list[gdb.Value]) -> dict:
 
 def to_variable(name: str, value: gdb.Value, pointers: list[gdb.Value]) -> dict:
     type = value.type.strip_typedefs()
+    text = str(value)
+
+    is_char = (
+        type.code == gdb.TYPE_CODE_INT and type.sizeof == 1
+    )  # gdb trata char como integer
+    if is_char:
+        text = text.split(" ", 1)[1][1:-1]  # 65 'A'" -> 'A'
 
     variable = {
         "name": name,
         "type": str(type),
-        "value": str(value),
+        "value": text,
         "kind": KIND_BY_CODE.get(type.code),
     }
 
