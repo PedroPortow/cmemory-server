@@ -203,6 +203,47 @@ class ToVariableTests(unittest.TestCase):
         )
         self.assertEqual(pointers, [pointer])
 
+    def test_char_shows_only_the_character(self):
+        value = create_value("char", gdb.TYPE_CODE_INT, "65 'A'", None)
+        value.type.sizeof = 1
+
+        result = snapshot.to_variable("c", value, [])
+
+        self.assertEqual(result["value"], "A")
+
+    def test_char_array_value_strips_null_characters(self):
+        # char nome[6] = "ana" -> lixo depois do primeiro \0
+        chars = []
+        for text in [
+            "97 'a'",
+            "110 'n'",
+            "97 'a'",
+            "0 '\\000'",
+            "120 'x'",
+            "0 '\\000'",
+        ]:
+            char = create_value("char", gdb.TYPE_CODE_INT, text, None)
+            char.type.sizeof = 1
+            chars.append(char)
+
+        value = create_value("char [6]", gdb.TYPE_CODE_ARRAY, '"ana\\000x"', 4096)
+        value.type.target.return_value = chars[0].type
+        value.type.sizeof = 6
+        value.type.range.return_value = (0, 5)
+        value.string.return_value = "ana\0x\0"
+        value.__getitem__.side_effect = chars.__getitem__
+
+        result = snapshot.to_variable("nome", value, [])
+
+        self.assertEqual(result["kind"], "array")
+        self.assertEqual(result["value"], '"ana"')
+        self.assertEqual(
+            [cell["value"] for cell in result["fields"]],
+            ["a", "n", "a", "\\000", "x", "\\000"],
+        )
+        self.assertEqual(result["fields"][0]["name"], "nome[0]")
+        value.string.assert_called_once_with(length=6, errors="replace")
+
 
 def create_symbol(
     name, is_variable=True, is_argument=False, is_function=False, addr_class=0

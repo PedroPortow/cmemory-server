@@ -94,7 +94,9 @@ def fill_blocks(pending_untyped_blocks, pointers):
         if count == 1:
             value = pointer.dereference()
         else:
-            value = pointer.cast(target.array(count - 1).pointer()).dereference()
+            # target sem strip pro conteúdo do bloco manter o nome do typedef
+            element = pointer.type.strip_typedefs().target()
+            value = pointer.cast(element.array(count - 1).pointer()).dereference()
 
         try:
             untyped_block["content"] = to_variable(
@@ -158,7 +160,7 @@ def static_symbols() -> list[tuple[str, gdb.Symbol]]:
 
             if block:
                 symbols += [
-                    (f"{symbol.name}::{s.name}", s)
+                    (s.name, s)
                     for s in block
                     if s.is_variable and s.addr_class == gdb.SYMBOL_LOC_STATIC
                 ]
@@ -214,19 +216,25 @@ def build_frame(frame: gdb.Frame, pointers: list[gdb.Value]) -> dict:
     }
 
 
+def is_char_type(type: gdb.Type) -> bool:
+    type = type.strip_typedefs()
+    return (
+        type.code == gdb.TYPE_CODE_INT and type.sizeof == 1
+    )  # gdb trata char como integer
+
+
 def to_variable(name: str, value: gdb.Value, pointers: list[gdb.Value]) -> dict:
     type = value.type.strip_typedefs()
     text = str(value)
 
-    is_char = (
-        type.code == gdb.TYPE_CODE_INT and type.sizeof == 1
-    )  # gdb trata char como integer
-    if is_char:
+    if is_char_type(type):
         text = text.split(" ", 1)[1][1:-1]  # 65 'A'" -> 'A'
 
     variable = {
         "name": name,
-        "type": str(type),
+        "type": str(
+            value.type
+        ),  #  mostra o typedef (Ponto) em vez de struct {...} (structp onto)
         "value": text,
         "kind": KIND_BY_CODE.get(type.code),
     }
@@ -244,6 +252,12 @@ def to_variable(name: str, value: gdb.Value, pointers: list[gdb.Value]) -> dict:
             if field.name
         ]
     elif type.code == gdb.TYPE_CODE_ARRAY:
+        if is_char_type(
+            type.target()
+        ):  # char[]: string até o primeiro \0, além das células
+            text = value.string(length=type.sizeof, errors="replace").split("\0", 1)[0]
+            variable["value"] = f'"{text}"'
+
         low, high = type.range()
         cells = range(low, min(high + 1, low + MAX_CELLS))
         variable["fields"] = [
