@@ -43,6 +43,13 @@ DEADLINE_SECONDS = 15  # antes do timeout -s KILL 20 do Dockerfile, que corta o 
 MAX_TRACE_BYTES = 30 << 20  # abaixo do MaxTraceBytes (32 MB) do runner.go
 MAX_OUTPUT_BYTES = 64 << 10  # cada passo carrega o output inteiro
 
+SIGNAL_MESSAGES = {
+    "SIGSEGV": "Segmentation fault: acesso a endereço de memória inválido.",
+    "SIGFPE": "Erro aritmético: divisão por zero ou operação inválida.",
+    "SIGABRT": "Programa abortado: free duplo, heap corrompida ou assert que falhou.",
+    "SIGBUS": "Bus error: acesso a memória desalinhado ou inexistente.",
+}
+
 last_stop: gdb.StopEvent | None = None
 last_heap: str | None = None
 step_count = 0
@@ -92,7 +99,7 @@ def step_until_end(out: TextIO) -> dict[str, Any]:
 
         if last_stop.stop_signal == "SIGINT":
             return {"status": "limit", "diagnostics": f"Limite de {DEADLINE_SECONDS}s atingido.", "cacheable": False}
-        return {"status": "runtime_error", "diagnostics": last_stop.stop_signal}
+        return {"status": "runtime_error", "diagnostics": describe_signal(last_stop.stop_signal)}
 
     # o processo já terminou? repete a última memória com a saída completa
     write_step(out, memory, is_last=True)
@@ -102,6 +109,18 @@ def step_until_end(out: TextIO) -> dict[str, Any]:
         result["exitCode"] = int(code)
 
     return result
+
+
+def describe_signal(signal: str) -> str:
+    message = SIGNAL_MESSAGES.get(signal, "Programa encerrado por um sinal")
+
+    # o crash pode estourar dentro de uma funcao da libc por exemplo (strlen(NULL))
+    frame = gdb.newest_frame()
+    while frame and not (frame.find_sal().symtab and frame.find_sal().symtab.filename.endswith("main.c")):
+        frame = frame.older()
+
+    where = f" na linha {frame.find_sal().line}" if frame else ""
+    return f"{message} ({signal}){where}."
 
 
 def write_step(out: TextIO, memory: dict[str, Any], is_last: bool) -> None:
