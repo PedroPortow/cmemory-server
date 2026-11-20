@@ -12,7 +12,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-const traceVersion = "v2"
+const traceVersion = "v3"
 
 const cacheTTL = 7 * 24 * time.Hour // TODO VALIDAR SSO
 

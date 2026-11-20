@@ -62,11 +62,11 @@ func NewRouter(cfg Config, cache *execution.Cache, workers chan string) http.Han
 		result, err, _ := flight.Do(key, func() (any, error) {
 			ran = true
 
-			// espera até 6s por um worker livre
 			var worker string
+
 			select {
 			case worker = <-workers:
-			case <-time.After(6 * time.Second):
+			case <-time.After(10 * time.Second):
 				return nil, errQueueFull
 			}
 			defer func() { workers <- worker }()

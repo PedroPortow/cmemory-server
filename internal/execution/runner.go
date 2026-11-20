@@ -15,13 +15,12 @@ const MaxTraceBytes = 32 << 20
 
 type Request struct {
 	Source string `json:"source"`
-	Stdin  string `json:"stdin"`
 }
 
 // gdb pelo timeout, depois mata o que sobrou do usuário (menos o PID 1) e limpa os coisas pra proxima execucao
 const cleanup = "kill -9 -1; find /workspace /tmp -mindepth 1 -delete"
 
-const trace = "timeout -s KILL 20 gdb --quiet -nx --batch -iex 'set auto-load off' -x /opt/gdb-memory-snapshot/trace.py; s=$?; " + cleanup + "; exit $s"
+const trace = "timeout -s KILL 14 gdb --quiet -nx --batch -iex 'set auto-load off' -x /opt/gdb-memory-snapshot/trace.py; s=$?; " + cleanup + "; exit $s"
 
 func NewPool(n int) (chan string, error) {
 	pool := make(chan string, n)
@@ -31,7 +30,7 @@ func NewPool(n int) (chan string, error) {
 		_ = exec.Command("docker", "rm", "-f", name).Run() // limpa as sobras anterores
 
 		out, err := exec.Command("docker", "run", "-d", "--name", name, "--restart", "always", "--init", "-u", "nobody", // n executar como root
-			"--network", "none", "--memory", "256m", "--cpus", "1", "--pids-limit", "64", // TODO: validar --cpus 1 na vps com a nova pool
+			"--network", "none", "--memory", "512m", "--cpus", "1", "--pids-limit", "64",
 			"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
 			"--tmpfs", "/workspace:rw,exec,nosuid,size=64m,mode=1777", // inicializa os diretórios no container
 			"--tmpfs", "/tmp:rw,noexec,nosuid,size=8m,mode=1777",
@@ -55,7 +54,7 @@ func Run(ctx context.Context, worker string, request Request) ([]byte, error) {
 		return nil, err
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 
 	defer cancel()
 

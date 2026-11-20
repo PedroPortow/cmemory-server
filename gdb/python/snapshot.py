@@ -2,8 +2,6 @@ import functools
 
 import gdb
 
-NULL_POINTER = "0x0"
-
 KIND_BY_CODE = {
     gdb.TYPE_CODE_STRUCT: "struct",
     gdb.TYPE_CODE_ARRAY: "array",
@@ -15,11 +13,8 @@ KIND_BY_CODE = {
     gdb.TYPE_CODE_ENUM: "scalar",
 }
 
-MAX_CELLS = 300  # temporário
-
 # tipo de cada bloco no último passo em que um ponteiro chegou nele
 block_types: dict[str, gdb.Type] = {}
-
 
 def build() -> dict:
     pointers: list[gdb.Value] = []
@@ -40,8 +35,6 @@ def enrich_heap(heap, pointers):
     for block in heap:
         pending_untyped_blocks[block["address"]] = block
 
-    fill_blocks(pending_untyped_blocks, pointers)
-
     #   struct No *buildNode() {
     #       struct No *n = malloc(sizeof *n);
     #       return n;   // nesse passo o endereço ta tudo no registrador
@@ -51,15 +44,13 @@ def enrich_heap(heap, pointers):
     #       buildNode();  // retorno ignorado, bloco vazou
     #   }
     #
-    # nenhum ponteiro vivo chega no bloco (return func() com o endereço só no registrador),
-    #  mas a memória dele continua com o tipo de ante
-    orphan_pointers = []
-    for address, block in pending_untyped_blocks.items():
-        if block["id"] in block_types:
-            previous_type = block_types[block["id"]]
-            orphan_pointers.append(gdb.Value(int(address, 16)).cast(previous_type))
+    pointers += [
+        gdb.Value(int(block["address"], 16)).cast(block_types[block["id"]])
+        for block in pending_untyped_blocks.values()  # só o bloco mais novo de cada endereço
+        if block["id"] in block_types
+    ]
 
-    fill_blocks(pending_untyped_blocks, orphan_pointers)
+    fill_blocks(pending_untyped_blocks, pointers)
 
 
 def fill_blocks(pending_untyped_blocks, pointers):
@@ -67,7 +58,6 @@ def fill_blocks(pending_untyped_blocks, pointers):
         untyped_block = pending_untyped_blocks.get(hex(int(pointer)))
 
         if untyped_block is None:
-            print("UNTYPED_BLOCK == NONE, endereco", pointer)
             continue
 
         target = pointer.type.strip_typedefs().target().strip_typedefs()
@@ -82,20 +72,21 @@ def fill_blocks(pending_untyped_blocks, pointers):
         # continua por eles.
         # Uma lista circular (a->prox = a) ou duplamente ligada um desses
         # ponteiros volta pro mesmo bloco, que sem o "del" seria tipado de novo, colocaria os
-        # mesmos ponteiros de novo e o for nunca acabava
+        # mesmos ponteiros de novo e o for nunca acabava l..,,
         del pending_untyped_blocks[untyped_block["address"]]
 
         # quantos elementos cabem no tipo do bloco
         # int *v = malloc(5 * sizeof(int)) -> 20 // 4 = 5
         # int *x = malloc(10) = 10 /// 4 = 2
-        # sem o MAX_CELLS um bloco grande passa do max-value-size do gdb e fica sem conteúdo
-        count = min(untyped_block["size"] // target.sizeof, MAX_CELLS)
+        count = untyped_block["size"] // target.sizeof
+
+        # usa sempre o nome real (struct Node), struct anônima (typedef struct {...} Ponto) fica com o
+        # typedef pq se n fica bugado
+        element = target if target.name else pointer.type.strip_typedefs().target()
 
         if count == 1:
-            value = pointer.dereference()
+            value = pointer.cast(element.pointer()).dereference()
         else:
-            # target sem strip pro conteúdo do bloco manter o nome do typedef
-            element = pointer.type.strip_typedefs().target()
             value = pointer.cast(element.array(count - 1).pointer()).dereference()
 
         try:
@@ -108,39 +99,24 @@ def fill_blocks(pending_untyped_blocks, pointers):
 
 
 def read_heap():
-    heap_blocks = []
-    allocated_blocks_by_address = {}  # local: o replay começa do zero a cada passo
+    blocks = gdb.parse_and_eval("__heap_blocks")
+    count = int(gdb.parse_and_eval("__heap_block_count"))
 
-    events = gdb.parse_and_eval("__heap_events")
-    count = int(gdb.parse_and_eval("__heap_event_count"))
+    allocations = []
 
     for i in range(count):
-        kind, ptr, size = (
-            str(events[i]["kind"]),
-            hex(int(events[i]["ptr"])),
-            int(events[i]["size"]),
-        )
+        allocations.append(  {
+            "id": f"alloc-{i + 1}",
+            "address": hex(int(blocks[i]["ptr"])),
+            "size": int(blocks[i]["size"]),
+            "status": "freed" if int(blocks[i]["freed"]) else "allocated",
+            "origin": str(blocks[i]["origin"]).removeprefix("HEAP_").lower(),
+        })
 
-        if kind == "HEAP_FREE":
-            block = allocated_blocks_by_address.pop(ptr, None)  # None no double free
-
-            if block:
-                block["status"] = "freed"
-                # block.pop("content", None)  # o client não mostra conteúdo de bloco liberado
-        elif ptr != NULL_POINTER:
-            allocated_blocks_by_address[ptr] = {
-                "id": f"alloc-{i + 1}",
-                "address": ptr,
-                "size": size,
-                "status": "allocated",
-                "origin": kind.removeprefix("HEAP_").lower(),
-            }
-            heap_blocks.append(allocated_blocks_by_address[ptr])
-
-    return heap_blocks
+    return allocations
 
 
-@functools.cache  # que mitada
+@functools.cache
 def static_symbols() -> list[tuple[str, gdb.Symbol]]:
     main = gdb.lookup_global_symbol("main")
     assert main is not None  # o programa do aluno sempre tem main
@@ -174,7 +150,8 @@ def read_stack(pointers: list[gdb.Value]) -> list[dict]:
 
     while current_gdb_frame:
         sal = current_gdb_frame.find_sal()
-        if sal.symtab:
+
+        if sal.symtab and sal.symtab.filename.endswith("main.c"): # arruma um bug no return de func que mostrava o wrap_free
             frames.append(build_frame(current_gdb_frame, pointers))
 
         current_gdb_frame = current_gdb_frame.older()
@@ -259,9 +236,9 @@ def to_variable(name: str, value: gdb.Value, pointers: list[gdb.Value]) -> dict:
             variable["value"] = f'"{text}"'
 
         low, high = type.range()
-        cells = range(low, min(high + 1, low + MAX_CELLS))
         variable["fields"] = [
-            to_variable(f"{name}[{i}]", value[i], pointers) for i in cells
+            to_variable(f"{name}[{i}]", value[i], pointers)
+            for i in range(low, high + 1)
         ]
 
     return variable

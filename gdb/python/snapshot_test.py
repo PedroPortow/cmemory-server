@@ -16,14 +16,14 @@ class ReadHeapTests(unittest.TestCase):
         self.parse_and_eval = patcher.start()
         self.addCleanup(patcher.stop)
 
-    def mock_events(self, events):
-        variables = {"__heap_events": events, "__heap_event_count": len(events)}
+    def mock_blocks(self, blocks):
+        variables = {"__heap_blocks": blocks, "__heap_block_count": len(blocks)}
         self.parse_and_eval.side_effect = variables.__getitem__
 
     def test_malloc_creates_allocated_block(self):
-        self.mock_events(
+        self.mock_blocks(
             [
-                {"kind": "HEAP_MALLOC", "ptr": 4096, "size": 16},
+                {"origin": "HEAP_MALLOC", "freed": 0, "ptr": 4096, "size": 16},
             ]
         )
 
@@ -42,23 +42,11 @@ class ReadHeapTests(unittest.TestCase):
             ],
         )
 
-    def test_null_pointer_allocation_does_not_create_block(self):
-        self.mock_events(
-            [
-                {"kind": "HEAP_MALLOC", "ptr": 0, "size": 16},
-            ]
-        )
-
-        result = snapshot.read_heap()
-
-        self.assertEqual(result, [])
-
     def test_reusing_address_preserves_allocation_history(self):
-        self.mock_events(
+        self.mock_blocks(
             [
-                {"kind": "HEAP_MALLOC", "ptr": 4096, "size": 16},
-                {"kind": "HEAP_FREE", "ptr": 4096, "size": 0},
-                {"kind": "HEAP_CALLOC", "ptr": 4096, "size": 32},
+                {"origin": "HEAP_MALLOC", "freed": 1, "ptr": 4096, "size": 16},
+                {"origin": "HEAP_CALLOC", "freed": 0, "ptr": 4096, "size": 32},
             ]
         )
 
@@ -69,38 +57,13 @@ class ReadHeapTests(unittest.TestCase):
         self.assertEqual(
             result[1],
             {
-                "id": "alloc-3",
+                "id": "alloc-2",
                 "address": "0x1000",
                 "size": 32,
                 "status": "allocated",
                 "origin": "calloc",
             },
         )
-
-    def test_free_of_unknown_address_does_not_create_block(self):
-        self.mock_events(
-            [
-                {"kind": "HEAP_FREE", "ptr": 4096, "size": 0},
-            ]
-        )
-
-        result = snapshot.read_heap()
-
-        self.assertEqual(result, [])
-
-    def test_double_free_preserves_single_freed_block(self):
-        self.mock_events(
-            [
-                {"kind": "HEAP_MALLOC", "ptr": 4096, "size": 16},
-                {"kind": "HEAP_FREE", "ptr": 4096, "size": 0},
-                {"kind": "HEAP_FREE", "ptr": 4096, "size": 0},
-            ]
-        )
-
-        result = snapshot.read_heap()
-
-        self.assertEqual(len(result), 1)
-        self.assertEqual(result[0]["status"], "freed")
 
 
 def create_value(type_name, type_code, text, address, pointee=None):
@@ -302,11 +265,10 @@ class EnrichHeapTests(unittest.TestCase):
 
         self.assertEqual(self.block["content"], self.to_variable.return_value)
         self.to_variable.assert_called_once_with(
-            "*alloc-1", pointer.dereference.return_value, pointers
+            "*alloc-1", pointer.cast.return_value.dereference.return_value, pointers
         )
 
-        pointer.dereference.assert_called_once_with()
-        pointer.cast.assert_not_called()
+        pointer.cast.assert_called_once()
 
     def test_block_with_many_elements_becomes_array(self):
         self.block["size"] = 20  # int *v = malloc(5 * sizeof(int))
@@ -327,8 +289,7 @@ class EnrichHeapTests(unittest.TestCase):
         # sem isso uma lista circular (a->prox = a) recoloca o ponteiro e o loop nunca termina
         pointers = [self.mock_pointer(), self.mock_pointer()]
 
-        with patch("builtins.print"):
-            snapshot.enrich_heap([self.block], pointers)
+        snapshot.enrich_heap([self.block], pointers)
 
         self.to_variable.assert_called_once()
 
@@ -349,13 +310,13 @@ class EnrichHeapTests(unittest.TestCase):
     def test_live_pointer_wins_over_last_type(self):
         snapshot.enrich_heap([dict(self.block)], [self.mock_pointer()])
         live = self.mock_pointer()
+        pointers = [live]
 
-        with patch.object(snapshot.gdb, "Value") as value:
-            snapshot.enrich_heap([self.block], [live])
+        with patch.object(snapshot.gdb, "Value"):
+            snapshot.enrich_heap([self.block], pointers)
 
-        value.assert_not_called()
         self.to_variable.assert_called_with(
-            "*alloc-1", live.dereference.return_value, [live]
+            "*alloc-1", live.cast.return_value.dereference.return_value, pointers
         )
         self.assertIs(snapshot.block_types["alloc-1"], live.type)
 
@@ -384,6 +345,18 @@ class EnrichHeapTests(unittest.TestCase):
         self.assertEqual(latest["content"], self.to_variable.return_value)
         self.to_variable.assert_called_once()
         self.assertEqual(self.to_variable.call_args.args[0], "*alloc-3")
+
+    def test_last_type_of_freed_block_does_not_type_reused_address(self):
+        freed = {**self.block, "status": "freed"}
+        snapshot.enrich_heap([freed], [self.mock_pointer()])
+        self.to_variable.reset_mock()
+        latest = {**self.block, "id": "alloc-2"}
+
+        with patch.object(snapshot.gdb, "Value") as value:
+            snapshot.enrich_heap([freed, latest], [])
+
+        value.assert_not_called()
+        self.assertNotIn("content", latest)
 
     def test_invalid_target_types_and_sizes_are_skipped(self):
         for target_code, target_size in [

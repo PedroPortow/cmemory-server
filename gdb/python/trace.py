@@ -5,7 +5,7 @@ import subprocess
 import sys
 import traceback
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any
 
 import gdb
 
@@ -16,8 +16,6 @@ import snapshot
 COMPILE_CMD = (
     "gcc",
     "-g",
-    "-O0",
-    "-fno-omit-frame-pointer",
     "-Wall",
     "-Wextra",
     "/workspace/main.c",
@@ -35,13 +33,13 @@ GDB_SETTINGS = (
     "confirm off",
     "print elements 32",
     "print repeats 0",
-    "max-value-size 65536",
+    "max-value-size unlimited",
     "debuginfod enabled off",
 )
 
-DEADLINE_SECONDS = 15  # antes do timeout -s KILL 20 do Dockerfile, que corta o JSON no meio
-MAX_TRACE_BYTES = 30 << 20  # abaixo do MaxTraceBytes (32 MB) do runner.go
-MAX_OUTPUT_BYTES = 64 << 10  # cada passo carrega o output inteiro
+DEADLINE_SECONDS = 10
+MAX_TRACE_BYTES = 30 << 20  # 32 MB. Precisa de validação
+MAX_OUTPUT_BYTES = 64 << 10
 
 SIGNAL_MESSAGES = {
     "SIGSEGV": "Segmentation fault: acesso a endereço de memória inválido.",
@@ -52,7 +50,7 @@ SIGNAL_MESSAGES = {
 
 last_stop: gdb.StopEvent | None = None
 last_heap: str | None = None
-step_count = 0
+steps: list[dict[str, Any]] = []
 trace_bytes = 0
 
 
@@ -64,8 +62,7 @@ def compile(source: str) -> subprocess.CompletedProcess[str]:
     Path("main.c").write_text(source, encoding="utf-8")
     return subprocess.run(COMPILE_CMD, capture_output=True, encoding="utf-8", errors="replace")
 
-def start(stdin: str) -> None:
-    Path("stdin").write_text(stdin, encoding="utf-8")
+def start() -> None:
     Path("output").touch()
 
     for setting in GDB_SETTINGS:
@@ -76,33 +73,31 @@ def start(stdin: str) -> None:
 
     gdb.events.stop.connect(on_stop)
     gdb.Breakpoint("main", temporary=True, internal=True)
-    gdb.execute("run < stdin > output 2>&1", to_string=True)
+    gdb.execute("run < /dev/null > output 2>&1", to_string=True)  # sem stdin: scanf recebe EOF na hora
 
 
-def step_until_end(out: TextIO) -> dict[str, Any]:
-    # um while (TRUE) da vida numa linha só trava dentro do step, então quem corta o tempo é um processo de fora.
-    # o SIGINT faz o gdb parar o programa e o step volta
+def step_until_end() -> dict[str, Any]:
     subprocess.Popen(["sh", "-c", f"sleep {DEADLINE_SECONDS} && kill -INT {gdb.selected_inferior().pid}"])
 
     while gdb.selected_inferior().pid and not isinstance(last_stop, gdb.SignalEvent):
         memory = snapshot.build()
 
         if trace_bytes >= MAX_TRACE_BYTES:
-            write_step(out, memory, is_last=True)
+            add_step(memory, is_last=True)
             return {"status": "limit", "diagnostics": "Limite de memória capturada atingido."}
 
-        write_step(out, memory, is_last=False)
+        add_step(memory, is_last=False)
         gdb.execute("step", to_string=True)
 
     if isinstance(last_stop, gdb.SignalEvent):
-        write_step(out, snapshot.build(), is_last=True)
+        add_step(snapshot.build(), is_last=True)
 
         if last_stop.stop_signal == "SIGINT":
             return {"status": "limit", "diagnostics": f"Limite de {DEADLINE_SECONDS}s atingido.", "cacheable": False}
         return {"status": "runtime_error", "diagnostics": describe_signal(last_stop.stop_signal)}
 
     # o processo já terminou? repete a última memória com a saída completa
-    write_step(out, memory, is_last=True)
+    add_step(memory, is_last=True)
 
     result: dict[str, Any] = {"status": "finished", "diagnostics": ""}
     if (code := gdb.convenience_variable("_exitcode")) is not None:  # vazio se morreu por SIGKILL
@@ -123,8 +118,8 @@ def describe_signal(signal: str) -> str:
     return f"{message} ({signal}){where}."
 
 
-def write_step(out: TextIO, memory: dict[str, Any], is_last: bool) -> None:
-    global last_heap, step_count, trace_bytes
+def add_step(memory: dict[str, Any], is_last: bool) -> None:
+    global last_heap, trace_bytes
 
     heap = json.dumps(memory["heap"], separators=(",", ":"))
     if heap == last_heap:
@@ -135,20 +130,19 @@ def write_step(out: TextIO, memory: dict[str, Any], is_last: bool) -> None:
     with open("output", "rb") as file:
         output = file.read(MAX_OUTPUT_BYTES).decode("utf-8", errors="replace")
 
-    step = json.dumps({"memory": memory, "output": output, "isLast": is_last}, separators=(",", ":"))
-    out.write(("," if step_count else "") + step)
-    step_count += 1
-    trace_bytes += len(step)
+    step = {"memory": memory, "output": output, "isLast": is_last}
+    steps.append(step)
+    trace_bytes += len(json.dumps(step, separators=(",", ":")))
 
 
-def run(source: str, stdin: str, out: TextIO) -> dict[str, Any]:
+def run(source: str) -> dict[str, Any]:
     gcc = compile(source)
 
     if gcc.returncode != 0:
         return {"status": "compile_error", "diagnostics": gcc.stderr}
 
-    start(stdin)
-    result = step_until_end(out)
+    start()
+    result = step_until_end()
     result["diagnostics"] = gcc.stderr + result["diagnostics"]  # warnings do -Wall/-Wextra
     return result
 
@@ -160,14 +154,13 @@ if __name__ == "__main__":
     out = os.fdopen(os.dup(1), "w", encoding="utf-8")
     os.dup2(os.open(os.devnull, os.O_WRONLY), 1)
 
-    out.write('{"steps":[')
     try:
-        result = run(request["source"], request["stdin"], out)
+        result = run(request["source"])
     except Exception:
         traceback.print_exc()  # log do server so
         result = {"status": "runtime_error", "diagnostics": "A captura foi interrompida antes de concluir.", "cacheable": False}
 
-    result.setdefault("cacheable", True)
+    result.setdefault("cacheable", True)  # por último: o Cacheable do cache.go olha o fim do JSON
 
-    out.write("]," + json.dumps(result, separators=(",", ":"))[1:])
+    out.write(json.dumps({"steps": steps, **result}, separators=(",", ":")))  # dumps usa o encoder em C, o dump não
     out.close()
