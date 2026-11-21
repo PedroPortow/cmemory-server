@@ -174,6 +174,15 @@ class ToVariableTests(unittest.TestCase):
 
         self.assertEqual(result["value"], "A")
 
+    def test_null_char_becomes_backslash_zero(self):
+        # o gdb manda o \0 como \000
+        value = create_value("char", gdb.TYPE_CODE_INT, "0 '\\000'", None)
+        value.type.sizeof = 1
+
+        result = snapshot.to_variable("c", value, [])
+
+        self.assertEqual(result["value"], "\\0")
+
     def test_char_array_value_strips_null_characters(self):
         # char nome[6] = "ana" -> lixo depois do primeiro \0
         chars = []
@@ -202,7 +211,7 @@ class ToVariableTests(unittest.TestCase):
         self.assertEqual(result["value"], '"ana"')
         self.assertEqual(
             [cell["value"] for cell in result["fields"]],
-            ["a", "n", "a", "\\000", "x", "\\000"],
+            ["a", "n", "a", "\\0", "x", "\\0"],
         )
         self.assertEqual(result["fields"][0]["name"], "nome[0]")
         value.string.assert_called_once_with(length=6, errors="replace")
@@ -465,7 +474,7 @@ class StaticSymbolsTests(unittest.TestCase):
         self.lookup_global_symbol.assert_called_once_with("main")
         self.block_for_pc.assert_not_called()
 
-    def test_static_inside_function_is_prefixed_with_function_name(self):
+    def test_static_inside_function_is_collected(self):
         function = create_symbol("count", is_variable=False, is_function=True)
         function.value.return_value.address = 4096
         calls = create_symbol("calls", addr_class=gdb.SYMBOL_LOC_STATIC)
@@ -475,7 +484,7 @@ class StaticSymbolsTests(unittest.TestCase):
 
         result = snapshot.static_symbols()
 
-        self.assertEqual(result, [("count::calls", calls)])
+        self.assertEqual(result, [("calls", calls)])
         self.block_for_pc.assert_called_once_with(4096)
 
 

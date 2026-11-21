@@ -206,6 +206,8 @@ def to_variable(name: str, value: gdb.Value, pointers: list[gdb.Value]) -> dict:
 
     if is_char_type(type):
         text = text.split(" ", 1)[1][1:-1]  # 65 'A'" -> 'A'
+        if text == "\\000":  # gdb manda o \0 como \000
+            text = "\\0"
 
     variable = {
         "name": name,
@@ -213,7 +215,7 @@ def to_variable(name: str, value: gdb.Value, pointers: list[gdb.Value]) -> dict:
             value.type
         ),  #  mostra o typedef (Ponto) em vez de struct {...} (structp onto)
         "value": text,
-        "kind": KIND_BY_CODE.get(type.code),
+        "kind": KIND_BY_CODE.get(type.code, "other"),
     }
 
     if value.address is not None:
