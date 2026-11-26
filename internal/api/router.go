@@ -38,12 +38,12 @@ func NewRouter(cfg Config, cache *execution.Cache, workers chan string) http.Han
 
 		var request execution.Request
 		if err := decoder.Decode(&request); err != nil || decoder.Decode(new(any)) != io.EOF {
-			writeError(w, http.StatusBadRequest, "json invalido.")
+			writeError(w, http.StatusBadRequest, "JSON inválido.")
 			return
 		}
 
 		if strings.TrimSpace(request.Source) == "" {
-			writeError(w, http.StatusBadRequest, "erro: ")
+			writeError(w, http.StatusBadRequest, "O código-fonte está vazio.")
 			return
 		}
 
@@ -89,13 +89,13 @@ func NewRouter(cfg Config, cache *execution.Cache, workers chan string) http.Han
 		})
 
 		if errors.Is(err, errQueueFull) {
-			writeError(w, http.StatusServiceUnavailable, "deu ruim")
+			writeError(w, http.StatusServiceUnavailable, "Servidor ocupado. Tente novamente em alguns instantes.")
 			return
 		}
 
 		if err != nil {
 			log.Printf("execute: %v", err)
-			writeError(w, http.StatusGatewayTimeout, "errooo")
+			writeError(w, http.StatusGatewayTimeout, "Não foi possível concluir a execução.")
 			return
 		}
 
@@ -114,7 +114,7 @@ func NewRouter(cfg Config, cache *execution.Cache, workers chan string) http.Han
 			parsed, err := url.Parse(origin)
 
 			if err != nil || (!slices.Contains(cfg.AllowedOrigins, origin) && parsed.Host != r.Host) {
-				writeError(w, http.StatusForbidden, "bloqueado pelo CORS AMIGO BOA TENATIVA")
+				writeError(w, http.StatusForbidden, "Origem não permitida.")
 				return
 			}
 
