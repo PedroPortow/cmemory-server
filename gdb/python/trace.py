@@ -83,21 +83,21 @@ def step_until_end() -> dict[str, Any]:
         memory = snapshot.build()
 
         if trace_bytes >= MAX_TRACE_BYTES:
-            add_step(memory, is_last=True)
+            add_step(memory)
             return {"status": "limit", "diagnostics": "Limite de memória capturada atingido."}
 
-        add_step(memory, is_last=False)
+        add_step(memory)
         gdb.execute("step", to_string=True)
 
     if isinstance(last_stop, gdb.SignalEvent):
-        add_step(snapshot.build(), is_last=True)
+        add_step(snapshot.build())
 
         if last_stop.stop_signal == "SIGINT":
             return {"status": "limit", "diagnostics": f"Limite de {DEADLINE_SECONDS}s atingido.", "cacheable": False}
         return {"status": "runtime_error", "diagnostics": describe_signal(last_stop.stop_signal)}
 
     # o processo já terminou? repete a última memória com a saída completa
-    add_step(memory, is_last=True)
+    add_step(memory)
 
     result: dict[str, Any] = {"status": "finished", "diagnostics": ""}
     if (code := gdb.convenience_variable("_exitcode")) is not None:  # vazio se morreu por SIGKILL
@@ -118,7 +118,7 @@ def describe_signal(signal: str) -> str:
     return f"{message} ({signal}){where}."
 
 
-def add_step(memory: dict[str, Any], is_last: bool) -> None:
+def add_step(memory: dict[str, Any]) -> None:
     global last_heap, trace_bytes
 
     heap = json.dumps(memory["heap"], separators=(",", ":"))
@@ -130,7 +130,7 @@ def add_step(memory: dict[str, Any], is_last: bool) -> None:
     with open("output", "rb") as file:
         output = file.read(MAX_OUTPUT_BYTES).decode("utf-8", errors="replace")
 
-    step = {"memory": memory, "output": output, "isLast": is_last}
+    step = {"memory": memory, "output": output}
     steps.append(step)
     trace_bytes += len(json.dumps(step, separators=(",", ":")))
 
