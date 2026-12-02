@@ -6,7 +6,7 @@ Requires=docker.service
 User=porto
 WorkingDirectory=/home/porto/app/server
 Environment=REDIS_ADDR=localhost:6379
-Environment=ALLOWED_ORIGINS=https://tcc-frontend-tan.vercel.app
+Environment=ALLOWED_ORIGINS=https://cmemory.vercel.app,https://tcc-frontend-tan.vercel.app
 ExecStart=/home/porto/app/server/bin/server-linux
 Restart=always
 

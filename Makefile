@@ -1,9 +1,6 @@
 run:
 	REDIS_ADDR=$${REDIS_ADDR-localhost:6379} go run ./cmd/server
 
-build:
-	go build -o bin/server ./cmd/server
-
 tidy:
 	go mod tidy
 
@@ -16,4 +13,4 @@ check:
 sandbox-image:
 	docker build -t tcc-sandbox:dev .
 
-.PHONY: run build tidy check sandbox-image
+.PHONY: run tidy check sandbox-image
