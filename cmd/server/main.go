@@ -27,7 +27,7 @@ func main() {
 		cfg.AllowedOrigins = append(cfg.AllowedOrigins, strings.Split(origins, ",")...)
 	}
 
-	workers, err := execution.NewPool(4) // TODO: vlaidar na vps
+	workers, err := execution.NewPool(4)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func main() {
 		Handler:           router,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      0, // TODO MUDAR
+		WriteTimeout:      40 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 

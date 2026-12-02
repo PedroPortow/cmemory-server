@@ -129,9 +129,9 @@ def static_symbols() -> list[tuple[str, gdb.Symbol]]:
             symbols.append((symbol.name, symbol))
         elif symbol.is_function:  # procura as estáticas dentr da função
             address = symbol.value().address
-            assert (
-                address is not None
-            )  # função sempre tem endereço #TODO: NAO ESTA PEGANDO STATICS DENTRO DE BLOCOS CONDICIONAIS, LACOS AINDA
+            assert address is not None
+
+            #TODO: NAO ESTA PEGANDO STATICS DENTRO DE BLOCOS CONDICIONAIS E LACOS AINDA
             block = gdb.block_for_pc(int(address))
 
             if block:
@@ -211,9 +211,7 @@ def to_variable(name: str, value: gdb.Value, pointers: list[gdb.Value]) -> dict:
 
     variable = {
         "name": name,
-        "type": str(
-            value.type
-        ),  #  mostra o typedef (Ponto) em vez de struct {...} (structp onto)
+        "type": str(value.type),  #  mostra o typedef (Ponto) em vez de struct {...} (structp onto)
         "value": text,
         "kind": KIND_BY_CODE.get(type.code, "other"),
     }

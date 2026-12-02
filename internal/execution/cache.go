@@ -14,7 +14,7 @@ import (
 
 const traceVersion = "v4"
 
-const cacheTTL = 7 * 24 * time.Hour // TODO VALIDAR SSO
+const cacheTTL = 7 * 24 * time.Hour
 
 // guarda o trace gzipado por request
 type Cache struct {
