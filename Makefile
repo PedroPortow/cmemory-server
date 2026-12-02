@@ -1,5 +1,5 @@
 run:
-	REDIS_ADDR=$${REDIS_ADDR-localhost:6379} go run ./cmd/server
+	REDIS_ADDR=$${REDIS_ADDR-localhost:6379} POOL_SIZE=$${POOL_SIZE-1} go run ./cmd/server
 
 tidy:
 	go mod tidy

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -27,7 +28,12 @@ func main() {
 		cfg.AllowedOrigins = append(cfg.AllowedOrigins, strings.Split(origins, ",")...)
 	}
 
-	workers, err := execution.NewPool(4)
+	poolSize, err := strconv.Atoi(os.Getenv("POOL_SIZE"))
+	if err != nil {
+		log.Fatal("POOL_SIZE: ", err)
+	}
+
+	workers, err := execution.NewPool(poolSize)
 	if err != nil {
 		log.Fatal(err)
 	}
